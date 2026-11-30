@@ -13,7 +13,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.schemas import MerchantQrPaymentCreate
-from app.db.models import ExternalPaymentRequest
+from app.db.models import ExternalPaymentRequest, TransactionState
 from app.payments.service import PaymentService
 import app.payments.service as payment_service
 import app.services.external_platform as external_platform
@@ -38,6 +38,16 @@ class WriteSession:
 
     async def __aexit__(self, *_):
         return False
+
+
+def test_legacy_qr_requests_keep_provider_failures_persistable():
+    payload = MerchantQrPaymentCreate(
+        amount=Decimal("100"), currency="RUB", merchant_transaction_id=str(uuid4()),
+    )
+    internal = PaymentService._merchant_qr_transaction_payload(uuid4(), uuid4(), payload)
+    assert internal.extra["_require_direct_qr"] is True
+    assert internal.extra["_persist_provider_failure"] is True
+    assert "_signed_external_api" not in internal.extra
 
 
 @pytest.mark.asyncio
@@ -105,6 +115,7 @@ async def test_signed_payment_reserves_same_pool_email_before_remote_create(monk
     internal_payload = create_payment.await_args_list[0].args[1]
     assert internal_payload.user_id == buyer_id
     assert internal_payload.extra["_signed_external_api"] is True
+    assert internal_payload.extra["_persist_provider_failure"] is True
     assert internal_payload.extra["_require_direct_qr"] is True
     assert create_payment.await_args_list[0].args[2] == f"external-api:{transaction_id}"
 
@@ -128,6 +139,39 @@ async def test_signed_payment_rejects_same_uuid_with_changed_amount(monkeypatch)
 
     assert error.value.status_code == 409
     create_payment.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_legacy_qr_retry_returns_saved_failed_order_without_recalling_provider(monkeypatch):
+    session = WriteSession()
+    project_id = uuid4()
+    user_id = uuid4()
+    merchant_id = str(uuid4())
+    failed_transaction = SimpleNamespace(
+        id=uuid4(), state=TransactionState.failed,
+        amount=Decimal("3000"), currency="RUB", user_id=user_id,
+    )
+    buyer = SimpleNamespace(id=user_id)
+    get_existing = AsyncMock(side_effect=[None, failed_transaction])
+    select_buyer = AsyncMock(return_value=buyer)
+    create_transaction = AsyncMock(return_value=failed_transaction)
+    monkeypatch.setattr(payment_service.ProjectDAO, "get_for_update", AsyncMock(return_value=SimpleNamespace(is_active=True)))
+    monkeypatch.setattr(payment_service.TransactionDAO, "get_by_idempotency", get_existing)
+    monkeypatch.setattr(payment_service.UserDAO, "random_active_with_email", select_buyer)
+    monkeypatch.setattr(payment_service, "create_transaction", create_transaction)
+    payload = MerchantQrPaymentCreate(
+        amount=Decimal("3000"), currency="RUB", merchant_transaction_id=merchant_id,
+    )
+
+    first = await PaymentService.create_merchant_qr_payment(session, project_id, payload)
+    second = await PaymentService.create_merchant_qr_payment(session, project_id, payload)
+
+    assert first is failed_transaction and second is failed_transaction
+    select_buyer.assert_awaited_once()
+    create_transaction.assert_awaited_once()
+    internal_payload = create_transaction.await_args.args[1]
+    assert internal_payload.extra["_persist_provider_failure"] is True
+    assert create_transaction.await_args.args[2] == f"merchant-qr:{merchant_id}"
 
 
 @pytest.mark.asyncio

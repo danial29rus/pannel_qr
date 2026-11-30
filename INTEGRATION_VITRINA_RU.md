@@ -229,6 +229,8 @@ https://panel.vitrina-studio.ru
 
 Также принимаются `currency_rate`, `auto_amount_step`, `auto_amount_limit`, `hold_time_seconds`, `return_url` и `description`. Email в запросе не нужен. `ttl_seconds`, `rate`, payer fields и `client_id` этим endpoint не используются. На этой legacy авторизации панель проверяет Bearer token; переданный `X-Signature` не валидируется, а callback отправляется без HMAC-подписи. Не считайте поле Secret key в настройках этого старого контура проверенным на `/transactions/qr`.
 
+Если provider исчерпал retries при создании, legacy endpoint теперь сохраняет локальную транзакцию как `failed`, provider attempts/event и cooldown, затем возвращает PWallet ошибку с ID операции. Настроенный `webhook_url` получит failure callback после обработки worker-ом. Повторный запрос с тем же `merchant_transaction_id` вернёт ту же failed операцию и не создаст дубликат у Lumi/Vitrina.
+
 В access log `422` означает, что JSON не соответствует этим полям. Новый validation response и `docker logs` показывают путь поля, type и причину, но не выводят полученные значения. Например:
 
 ```text

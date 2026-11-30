@@ -210,7 +210,7 @@ async def create_transaction(session: AsyncSession, payload: TransactionCreate, 
             await ProviderRequestAttemptDAO.append(session, ProviderRequestAttempt(transaction_id=transaction.id, operation="create_payment", attempt=attempt, outcome="retryable_error", request_payload={"reference": request.reference}, response_payload=None, http_status=exc.status_code, error=str(exc)))
             if attempt == max_attempts:
                 logger.warning("Payment provider create failed after retries for %s: %s", idempotency_key, exc)
-                if payload.extra.get("_signed_external_api"):
+                if payload.extra.get("_persist_provider_failure") or payload.extra.get("_signed_external_api"):
                     return await _persist_external_create_failure(
                         session, transaction, request.reference, str(exc), exc.status_code,
                     )
@@ -225,7 +225,11 @@ async def create_transaction(session: AsyncSession, payload: TransactionCreate, 
                 request_payload={"reference": request.reference}, response_payload={"body": exc.response.text[:1000]},
                 http_status=exc.response.status_code, error=f"HTTP {exc.response.status_code}",
             ))
-            if payload.extra.get("_signed_external_api"):
+            logger.warning(
+                "Payment provider create rejected for %s with HTTP %s",
+                idempotency_key, exc.response.status_code,
+            )
+            if payload.extra.get("_persist_provider_failure") or payload.extra.get("_signed_external_api"):
                 return await _persist_external_create_failure(
                     session, transaction, request.reference, f"HTTP {exc.response.status_code}", exc.response.status_code,
                 )
@@ -282,6 +286,8 @@ class PaymentService:
         }
         if direct_qr:
             extra["_require_direct_qr"] = True
+        if direct_qr or signed_external_api:
+            extra["_persist_provider_failure"] = True
         if signed_external_api:
             extra["_signed_external_api"] = True
         return TransactionCreate(
@@ -306,14 +312,21 @@ class PaymentService:
     ) -> Transaction:
         """Create or return an idempotent merchant QR payment.
 
-        The caller enters this method with no active transaction.  Buyer
-        selection and the payment creation run in one explicit write scope;
-        this keeps the random buyer, routing limits and idempotency decision
-        together and avoids service-layer rollbacks.
+        Lock the project before looking up idempotency or selecting a buyer.
+        This serializes concurrent merchant creates for a project and keeps a
+        failed remote create as a local failed transaction instead of rolling
+        the entire request out of the panel.
         """
         idempotency_key = f"merchant-qr:{payload.merchant_transaction_id}"
         async with session.begin():
+            project = await ProjectDAO.get_for_update(session, project_id)
+            if not project or not project.is_active:
+                raise HTTPException(status_code=404, detail="Active project not found")
             transaction = await TransactionDAO.get_by_idempotency(session, project_id, idempotency_key)
+            if transaction and (
+                transaction.amount != payload.amount or transaction.currency.upper() != payload.currency.upper()
+            ):
+                raise HTTPException(status_code=409, detail="merchant_transaction_id was already used with a different amount")
             if not transaction:
                 buyer = await UserDAO.random_active_with_email(session)
                 if not buyer:

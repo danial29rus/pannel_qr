@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 
 from app.api.schemas import ProviderRouteUpdate
 from app.services.routing import RoutingService
@@ -123,6 +124,36 @@ async def test_route_blocks_new_order_for_persisted_random_pause_after_terminal_
     assert not result.available
     assert result.reason == "Случайная пауза между заявками после завершения платежа"
     assert 1 <= result.retry_after_seconds <= 30
+
+
+@pytest.mark.asyncio
+async def test_no_eligible_route_reports_amount_range_reason(monkeypatch):
+    route = SimpleNamespace(
+        id="route-1", project_id="project-1", provider_id="provider-1", name="Vitrina primary",
+        is_active=True, available_from=None, available_to=None, max_transactions_10m=None,
+        max_transactions_hour=None, max_all_transactions_hour=None, max_all_transactions_day=None,
+        post_terminal_cooldown_until=None, max_pending_transactions=None,
+        min_amount=Decimal("2500"), max_amount=Decimal("7000"),
+        daily_amount_limit=Decimal("150000"), weekly_amount_limit=None,
+        daily_transactions_limit=None, weekly_transactions_limit=None,
+    )
+    provider = SimpleNamespace(id="provider-1", code="vitrina-api", is_active=True)
+    monkeypatch.setattr(routing_service.ProviderRouteDAO, "list_by_project", AsyncMock(return_value=[route]))
+    monkeypatch.setattr(routing_service.ProviderDAO, "get", AsyncMock(return_value=provider))
+    monkeypatch.setattr(routing_service.TransactionDAO, "provider_usage", AsyncMock(return_value=(Decimal("98672"), 26)))
+    monkeypatch.setattr(routing_service.TransactionDAO, "count_succeeded_since", AsyncMock(side_effect=[0, 0]))
+    monkeypatch.setattr(routing_service.TransactionDAO, "count_all_created_since", AsyncMock(return_value=0))
+    monkeypatch.setattr(routing_service.TransactionDAO, "count_pending", AsyncMock(return_value=0))
+
+    with pytest.raises(HTTPException) as error:
+        await RoutingService.resolve_provider(SimpleNamespace(), "project-1", Decimal("1000"), None)
+
+    assert error.value.status_code == 422
+    detail = error.value.detail
+    assert detail["code"] == "no_eligible_route"
+    assert detail["route_rejections"][0]["provider_code"] == "vitrina-api"
+    assert detail["route_rejections"][0]["reason"] == "Сумма ниже лимита маршрута"
+    assert detail["route_rejections"][0]["constraints"]["min_amount"] == "2500"
 
 
 @pytest.mark.asyncio

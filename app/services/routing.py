@@ -1,3 +1,4 @@
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
@@ -16,6 +17,7 @@ from app.db.models import PaymentProvider, ProjectProviderRoute, TransactionStat
 
 SUCCESSFUL_STATES = (TransactionState.succeeded,)
 MOSCOW = ZoneInfo("Europe/Moscow")
+logger = logging.getLogger(__name__)
 
 
 def start_of_day(now: datetime) -> datetime:
@@ -223,31 +225,76 @@ class RoutingService:
         routes = await ProviderRouteDAO.list_by_project(session, project_id, active_only=True)
         if not routes:
             if not provider_code:
-                raise HTTPException(status_code=422, detail="No active payment route configured for this project")
+                raise HTTPException(status_code=422, detail={
+                    "code": "no_active_routes",
+                    "message": "No active payment route configured for this project",
+                    "amount": str(amount),
+                    "route_rejections": [],
+                })
             provider = await ProviderDAO.get_by_code(session, provider_code)
             if not provider or not provider.is_active:
                 raise HTTPException(status_code=404, detail="Active payment provider not found")
             return provider
         candidates: list[tuple[ProjectProviderRoute, PaymentProvider, RouteEvaluation]] = []
-        evaluations: list[RouteEvaluation] = []
+        evaluations: list[tuple[ProjectProviderRoute, PaymentProvider, RouteEvaluation]] = []
+        route_rejections: list[dict] = []
         for route in routes:
             provider = await ProviderDAO.get(session, route.provider_id)
             if not provider:
+                route_rejections.append({
+                    "route_id": str(route.id), "route_name": route.name,
+                    "reason": "Связанная платёжка не найдена",
+                })
                 continue
             if provider_code and provider.code != provider_code:
+                route_rejections.append({
+                    "route_id": str(route.id), "route_name": route.name, "provider_code": provider.code,
+                    "reason": f"Запрошена другая платёжка: {provider_code}",
+                })
                 continue
             evaluation = await cls.evaluate(session, route, amount)
-            evaluations.append(evaluation)
+            evaluations.append((route, provider, evaluation))
             if evaluation.available:
                 candidates.append((route, provider, evaluation))
+            else:
+                route_rejections.append({
+                    "route_id": str(route.id),
+                    "route_name": route.name,
+                    "provider_code": provider.code,
+                    "reason": evaluation.reason or "Маршрут недоступен",
+                    "retry_after_seconds": evaluation.retry_after_seconds,
+                    "constraints": {
+                        "min_amount": str(route.min_amount) if route.min_amount is not None else None,
+                        "max_amount": str(route.max_amount) if route.max_amount is not None else None,
+                        "daily_amount_limit": str(route.daily_amount_limit) if route.daily_amount_limit is not None else None,
+                        "daily_amount_used": str(evaluation.daily_amount),
+                        "weekly_amount_limit": str(route.weekly_amount_limit) if route.weekly_amount_limit is not None else None,
+                        "weekly_amount_used": str(evaluation.weekly_amount),
+                        "max_pending_transactions": route.max_pending_transactions,
+                        "pending_transactions": evaluation.pending_count,
+                    },
+                })
         if not candidates:
-            cooldowns = [item.retry_after_seconds for item in evaluations if item.retry_after_seconds is not None]
+            cooldowns = [item.retry_after_seconds for _, _, item in evaluations if item.retry_after_seconds is not None]
             if cooldowns and len(cooldowns) == len(evaluations):
+                logger.warning(
+                    "No eligible payment route project=%s amount=%s cooldowns=%s",
+                    project_id, amount, route_rejections,
+                )
                 raise HTTPException(status_code=429, detail={
                     "code": "route_post_terminal_cooldown",
                     "retry_after_seconds": min(cooldowns),
+                    "amount": str(amount),
+                    "route_rejections": route_rejections,
                 })
-            raise HTTPException(status_code=422, detail="No enabled payment route can process this payment within its schedule and limits")
+            detail = {
+                "code": "no_eligible_route",
+                "message": "No enabled payment route can process this payment within its schedule and limits",
+                "amount": str(amount),
+                "route_rejections": route_rejections,
+            }
+            logger.warning("No eligible payment route project=%s diagnostics=%s", project_id, detail)
+            raise HTTPException(status_code=422, detail=detail)
         return cls.pick_weighted(candidates)[1]
 
     @staticmethod

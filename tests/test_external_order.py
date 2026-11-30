@@ -71,6 +71,7 @@ async def test_merchant_qr_uses_random_email_buyer(monkeypatch):
     transaction = SimpleNamespace(id=uuid4())
     create = AsyncMock(return_value=transaction)
 
+    monkeypatch.setattr(payments_service.ProjectDAO, "get_for_update", AsyncMock(return_value=SimpleNamespace(is_active=True)))
     monkeypatch.setattr(payments_service.TransactionDAO, "get_by_idempotency", AsyncMock(return_value=None))
     monkeypatch.setattr(payments_service.UserDAO, "random_active_with_email", AsyncMock(return_value=SimpleNamespace(id=buyer_id)))
     monkeypatch.setattr(payments_service, "create_transaction", create)
@@ -94,10 +95,11 @@ async def test_merchant_qr_uses_random_email_buyer(monkeypatch):
 async def test_merchant_qr_reuses_existing_transaction_without_selecting_a_buyer(monkeypatch):
     session = WriteSession()
     project_id = uuid4()
-    existing = SimpleNamespace(id=uuid4())
+    existing = SimpleNamespace(id=uuid4(), amount=Decimal("25"), currency="RUB")
     select_buyer = AsyncMock()
     create = AsyncMock()
 
+    monkeypatch.setattr(payments_service.ProjectDAO, "get_for_update", AsyncMock(return_value=SimpleNamespace(is_active=True)))
     monkeypatch.setattr(payments_service.TransactionDAO, "get_by_idempotency", AsyncMock(return_value=existing))
     monkeypatch.setattr(payments_service.UserDAO, "random_active_with_email", select_buyer)
     monkeypatch.setattr(payments_service, "create_transaction", create)
@@ -117,6 +119,7 @@ async def test_merchant_qr_reuses_existing_transaction_without_selecting_a_buyer
 async def test_merchant_qr_returns_503_when_buyer_pool_is_empty(monkeypatch):
     session = WriteSession()
     create = AsyncMock()
+    monkeypatch.setattr(payments_service.ProjectDAO, "get_for_update", AsyncMock(return_value=SimpleNamespace(is_active=True)))
     monkeypatch.setattr(payments_service.TransactionDAO, "get_by_idempotency", AsyncMock(return_value=None))
     monkeypatch.setattr(payments_service.UserDAO, "random_active_with_email", AsyncMock(return_value=None))
     monkeypatch.setattr(payments_service, "create_transaction", create)

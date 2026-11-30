@@ -23,6 +23,8 @@ Do not apply the reserve example env to the existing installation: changing `COM
 
 See [Vitrina partner integration](INTEGRATION_VITRINA_RU.md) for the generic JSON API adapter, two-key partner authentication, email-pool selection, hosted checkout, status polling, and callback signatures.
 
+For a separate Lumi panel at `panel.lumibot.ru`, see [DEPLOYMENT_LUMI_RU.md](DEPLOYMENT_LUMI_RU.md). Lumi's asynchronous `202 preparing` response requires an additional adapter/API workflow before production traffic is enabled.
+
 ## What is already included
 
 - PostgreSQL entities for users (name, Telegram, business, registration date), projects, providers, transactions, transaction events, limits, support conversations/messages, products, orders, and external catalogue sources.

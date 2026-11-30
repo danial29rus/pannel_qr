@@ -193,7 +193,7 @@ async def accept_external_order(project_key: str, payload: ExternalOrderCreate, 
     except HTTPException as exc:
         logger.warning(
             "External order rejected project=%s external_order_id=%s http_status=%s reason=%s",
-            project_key, payload.external_order_id, exc.status_code, str(exc.detail)[:500],
+            project_key, payload.external_order_id, exc.status_code, str(exc.detail)[:2000],
         )
         await ExternalPlatformService.log_request(
             session, project.id, payload.external_order_id, request_payload, outcome="rejected", http_status=exc.status_code,
@@ -273,7 +273,7 @@ async def accept_external_payment(
     except HTTPException as exc:
         logger.warning(
             "External payment rejected project=%s transaction_id=%s http_status=%s reason=%s",
-            project_id, payload.transaction_id, exc.status_code, str(exc.detail)[:500],
+            project_id, payload.transaction_id, exc.status_code, str(exc.detail)[:2000],
         )
         await ExternalPlatformService.log_request(
             session, project_id, str(payload.transaction_id), request_payload, outcome="rejected", http_status=exc.status_code,
@@ -347,7 +347,7 @@ async def create_merchant_qr_payment(payload: MerchantQrPaymentCreate, request: 
     except HTTPException as exc:
         logger.warning(
             "Merchant QR request rejected project=%s merchant_transaction_id=%s http_status=%s reason=%s",
-            project_id, payload.merchant_transaction_id, exc.status_code, str(exc.detail)[:500],
+            project_id, payload.merchant_transaction_id, exc.status_code, str(exc.detail)[:2000],
         )
         await ExternalPlatformService.log_request(
             session, project_id, payload.merchant_transaction_id, request_payload, outcome="rejected", http_status=exc.status_code,
@@ -368,6 +368,7 @@ async def add_transaction(
     session: AsyncSession = Depends(get_session),
 ):
     return await PaymentService.create(session, payload, idempotency_key)
+
 
 
 @router.get("/transactions", response_model=TransactionPage, dependencies=[Depends(require_roles(ActorRole.admin, ActorRole.operator, ActorRole.viewer))])
