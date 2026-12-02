@@ -15,10 +15,10 @@ class MulenPayAdapter:
     # MulenPay sends the receipt/customer context using `client`.
     requires_customer_email = True
     # The hosted checkout occasionally returns a transient error while its
-    # SBP endpoint is being prepared.  Make one short, guarded retry only in
-    # that case.  Never request /sbp again after it has supplied a QR URL.
-    SBP_QR_ATTEMPTS = 2
-    SBP_QR_RETRY_DELAY_SECONDS = 1
+    # SBP endpoint may need a short preparation window. Retry briefly, but
+    # stop as soon as the direct NSPK URL is available.
+    SBP_QR_ATTEMPTS = 3
+    SBP_QR_RETRY_DELAY_SECONDS = 0.3
 
     def __init__(self, config: dict) -> None:
         self.api_key = str(config.get("api_key", ""))
@@ -51,7 +51,7 @@ class MulenPayAdapter:
 
     @classmethod
     async def get_sbp_url(cls, hosted_payment_url: str) -> tuple[str | None, dict | None]:
-        """Obtain a direct SBP QR URL, retrying one failed preparation once."""
+        """Obtain a direct SBP QR URL with two short retries if it is not ready."""
         parsed = urlsplit(hosted_payment_url)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
             return None, {"error": "MulenPay checkout URL must use HTTPS and have a valid host"}

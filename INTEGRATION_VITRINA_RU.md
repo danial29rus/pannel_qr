@@ -77,7 +77,7 @@ docker compose up -d --force-recreate api worker
 
 Нажмите **«Создать и подключить к проекту»**. Подключение сразу привязывается как маршрут выбранного проекта. Убедитесь, что маршрут активен и на нём выставлены нужные лимиты. Token Витрины хранится в панели как credential провайдера; его не передавайте партнёру.
 
-Universal JSON API поддерживает типовую пару `POST create` + `GET status`, Bearer или настраиваемые header auth, request JSON template, JSON paths ответа и mapping удалённых статусов. Опция `/sbp` вызывает `GET <hosted_payment_url>/sbp` и принимает только `data.qrpayload`, начинающийся с `https://qr.nspk.ru/`. Если прямая NSPK-ссылка не получена после retries, панель сохраняет локальную транзакцию со статусом `failed`, запись попыток и событие ошибки, включает cooldown маршрута и отправляет партнёру failure callback. Hosted checkout URL как QR не возвращается.
+Universal JSON API поддерживает типовую пару `POST create` + `GET status`, Bearer или настраиваемые header auth, request JSON template, JSON paths ответа и mapping удалённых статусов. Опция `/sbp` вызывает `GET <hosted_payment_url>/sbp` до трёх раз с паузой 0,3 секунды между попытками и принимает только `data.qrpayload`, начинающийся с `https://qr.nspk.ru/`. Если прямая NSPK-ссылка не получена после retries, панель сохраняет локальную транзакцию со статусом `failed`, запись попыток и событие ошибки, включает cooldown маршрута и отправляет партнёру failure callback. Hosted checkout URL как QR не возвращается.
 
 ## 3. Загрузить email
 

@@ -148,12 +148,12 @@ async def test_create_payment_fails_without_direct_nspk_url_and_never_returns_ho
     assert payment.payload["hosted_payment_url"] == hosted_url
     assert payment.payload["sbp_payment_url"] is None
     assert payment.payload["error"]["code"] == "sbp_qr_unavailable"
-    assert PaymentClient.get_calls == 2
-    assert payment.payload["sbp"]["failed_attempts"][-1]["attempt"] == 2
+    assert PaymentClient.get_calls == 3
+    assert payment.payload["sbp"]["failed_attempts"][-1]["attempt"] == 3
 
 
 @pytest.mark.asyncio
-async def test_create_payment_retries_sbp_once_before_returning_direct_qr(monkeypatch):
+async def test_create_payment_retries_sbp_twice_before_returning_direct_qr(monkeypatch):
     hosted_url = "https://api.mulenpay.com/payment/widget/widget-id"
 
     class PaymentClient(FakeClient):
@@ -167,7 +167,7 @@ async def test_create_payment_retries_sbp_once_before_returning_direct_qr(monkey
         async def get(self, url, **kwargs):
             type(self).requested_urls.append(url)
             type(self).get_calls += 1
-            if type(self).get_calls == 1:
+            if type(self).get_calls < 3:
                 return FakeResponse({"success": False}, status_code=400)
             return FakeResponse({
                 "success": True,
@@ -188,15 +188,15 @@ async def test_create_payment_retries_sbp_once_before_returning_direct_qr(monkey
 
     assert payment.state is TransactionState.pending
     assert payment.payload["payment_url"] == "https://qr.nspk.ru/RETRY-SUCCESS"
-    assert PaymentClient.get_calls == 2
+    assert PaymentClient.get_calls == 3
     assert PaymentClient.requested_urls == [
         "https://api.mulenpay.com/api/v2/payments",
         f"{hosted_url}/sbp",
         f"{hosted_url}/sbp",
+        f"{hosted_url}/sbp",
     ]
-    assert payment.payload["sbp"]["attempt"] == 2
-    assert payment.payload["sbp"]["failed_attempts"] == [{
-        "attempt": 1,
-        "status_code": 400,
-        "body": "provider response",
-    }]
+    assert payment.payload["sbp"]["attempt"] == 3
+    assert payment.payload["sbp"]["failed_attempts"] == [
+        {"attempt": 1, "status_code": 400, "body": "provider response"},
+        {"attempt": 2, "status_code": 400, "body": "provider response"},
+    ]

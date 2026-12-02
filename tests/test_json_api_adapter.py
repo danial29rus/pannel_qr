@@ -9,6 +9,7 @@ import pytest
 from app.db.models import TransactionDirection, TransactionState
 from app.payments.adapters.base import CreatePaymentRequest, RetryableProviderError
 from app.payments.adapters.json_api import JsonApiAdapter
+from app.payments.adapters.mulenpay import MulenPayAdapter
 
 
 def vitrina_config():
@@ -63,6 +64,7 @@ async def test_vitrina_create_extracts_direct_nspk_url_from_mulen_checkout(monke
     reference = str(uuid4())
     request = payment_request(reference)
     calls = []
+    sleeps = AsyncMock()
     config = vitrina_config()
     config["extract_sbp_qr"] = True
 
@@ -79,7 +81,9 @@ async def test_vitrina_create_extracts_direct_nspk_url_from_mulen_checkout(monke
         async def request(self, method, url, **kwargs):
             calls.append((method, url, kwargs))
             if method == "GET":
-                return FakeResponse({"data": {"qrpayload": "https://qr.nspk.ru/ABCD1234"}})
+                attempt = sum(call[0] == "GET" for call in calls)
+                qrpayload = "https://qr.nspk.ru/ABCD1234" if attempt == 3 else ""
+                return FakeResponse({"data": {"qrpayload": qrpayload}})
             return FakeResponse({
                 "transaction_id": reference,
                 "amount_rub": 500,
@@ -92,6 +96,7 @@ async def test_vitrina_create_extracts_direct_nspk_url_from_mulen_checkout(monke
             return await self.request("GET", url)
 
     monkeypatch.setattr("app.payments.adapters.json_api.httpx.AsyncClient", FakeClient)
+    monkeypatch.setattr("app.payments.adapters.mulenpay.asyncio.sleep", sleeps)
     adapter = JsonApiAdapter(config)
     payment = await adapter.create_payment(request)
 
@@ -103,7 +108,9 @@ async def test_vitrina_create_extracts_direct_nspk_url_from_mulen_checkout(monke
     assert body == {"transaction_id": reference, "email": "buyer@example.com", "amount_rub": 500}
     assert payment.external_id == reference
     assert payment.state == TransactionState.pending
+    assert [call[0] for call in calls] == ["POST", "GET", "GET", "GET"]
     assert calls[1][0:2] == ("GET", "https://checkout.mulenpay.example/pay/123/sbp")
+    assert sleeps.await_count == 2
     assert payment.payload["payment_url"] == "https://qr.nspk.ru/ABCD1234"
     assert payment.payload["qr_url"] == "https://qr.nspk.ru/ABCD1234"
     assert payment.payload["hosted_payment_url"] == "https://checkout.mulenpay.example/pay/123"
@@ -145,7 +152,9 @@ async def test_vitrina_create_fails_if_mulen_does_not_return_direct_nspk(monkeyp
     request = payment_request()
     with pytest.raises(RetryableProviderError, match="direct https://qr.nspk.ru"):
         await JsonApiAdapter(config).create_payment(request)
-    assert [call[0] for call in calls] == ["POST", "GET", "GET"]
+    assert [call[0] for call in calls] == ["POST", "GET", "GET", "GET"]
+    assert MulenPayAdapter.SBP_QR_ATTEMPTS == 3
+    assert MulenPayAdapter.SBP_QR_RETRY_DELAY_SECONDS == 0.3
 
 
 @pytest.mark.asyncio
