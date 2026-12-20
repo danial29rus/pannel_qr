@@ -6,6 +6,7 @@ wins; images, fonts and unrelated third-party requests are not needed.
 """
 import asyncio
 import json
+import logging
 from collections import OrderedDict
 import time
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ from app.core.config import get_settings
 
 
 _STATIC_ASSET = re.compile(r"^/assets/[A-Za-z0-9_@.-]+-[A-Za-z0-9_-]{6,}\.(?:js|css)$")
+logger = logging.getLogger(__name__)
 
 
 class StaticAssetCache:
@@ -160,11 +162,18 @@ class LavaCheckoutResolver:
                 self._browser = await self._playwright.chromium.launch(channel=self.channel, headless=not self.headed)
             return self._browser
 
-    async def resolve(self, value: str, *, timeout=20) -> LavaQrResult:
+    async def resolve(self, value: str, *, timeout=20, _diagnostics=None) -> LavaQrResult:
         target = sbp_page_url(value)
         invoice_id = urlsplit(target).path.split("/")[2]
         started = time.perf_counter()
         timings = {}
+        diagnostics = _diagnostics if _diagnostics is not None else {}
+        diagnostics.update(timings_ms=timings, websocket_opened=0, websocket_frames=0, websocket_sent=0, other_websockets=0,
+                           websocket_errors=0, page_errors=0, request_failures=0,
+                           blocked_scripts=0, pay_form_responses=0, invalid_json_responses=0)
+
+        def count(key):
+            diagnostics[key] += 1
         cache_counts = {"hits": 0, "misses": 0}
         # Bound queueing, browser startup, navigation and QR generation together.
         async with asyncio.timeout(timeout):
@@ -182,6 +191,8 @@ class LavaCheckoutResolver:
                         url = urlsplit(route.request.url)
                         if (url.scheme != "https" or url.netloc not in {"pay.lava.ru", "a.lava.ru"}
                                 or route.request.resource_type in {"image", "media", "font"}):
+                            if route.request.resource_type == "script":
+                                count("blocked_scripts")
                             await route.abort()
                         else:
                             if route.request.method == "GET" and self._assets.eligible(route.request.url) and "authorization" not in route.request.headers:
@@ -205,6 +216,16 @@ class LavaCheckoutResolver:
                             network_started[request] = time.perf_counter()
 
                     page.on("request", request_started)
+                    page.on("pageerror", lambda *_: count("page_errors"))
+
+                    def request_failed(request):
+                        if (urlsplit(request.url).netloc in {"pay.lava.ru", "a.lava.ru"}
+                                and request.resource_type not in {"image", "media", "font"}):
+                            count("request_failures")
+                            failure = request.failure or ""
+                            diagnostics["last_request_error"] = failure if re.fullmatch(r"net::ERR_[A-Z_]{1,80}", failure) else "other"
+
+                    page.on("requestfailed", request_failed)
 
                     async def read_response(response):
                         parsed = urlsplit(response.url)
@@ -216,13 +237,23 @@ class LavaCheckoutResolver:
                             except Exception:
                                 pass
                             return
-                        if (parsed.netloc != "a.lava.ru" or not parsed.path.startswith("/api/v1/finance/pay-form/")
-                                or not 200 <= response.status < 300):
+                        if parsed.netloc != "a.lava.ru" or not parsed.path.startswith("/api/v1/finance/pay-form/"):
+                            return
+                        count("pay_form_responses")
+                        # Fixed labels only: never record URLs, response bodies,
+                        # socket contents or JavaScript exception messages.
+                        label = {"/api/v1/finance/pay-form/invoices/info": "info_http_status",
+                                 "/api/v1/finance/pay-form/step-one": "step_one_http_status",
+                                 "/api/v1/finance/pay-form/step-two/sbp": "step_two_http_status",
+                                 "/api/v1/finance/pay-form/step-two/sbp-url": "step_two_http_status"}.get(parsed.path, "other_pay_form_http_status")
+                        diagnostics[label] = response.status
+                        if not 200 <= response.status < 300:
                             return
                         try:
                             payload = await response.json()
                             url = _response_qr(payload)
                         except Exception:
+                            count("invalid_json_responses")
                             return
                         key = {"/api/v1/finance/pay-form/invoices/info": "lava_info_ms",
                                "/api/v1/finance/pay-form/step-one": "lava_step_one_ms",
@@ -246,6 +277,7 @@ class LavaCheckoutResolver:
                     page.on("response", response_received)
 
                     def frame_received(message):
+                        count("websocket_frames")
                         if found.done():
                             return
                         url = _websocket_qr(message, invoice_id)
@@ -257,13 +289,19 @@ class LavaCheckoutResolver:
                         # Observe the hosted form's own connection; no extra
                         # subscriptions, credentials or payment requests.
                         if socket.url == "wss://ws.lava.ru/invoice":
+                            count("websocket_opened")
                             socket.on("framereceived", frame_received)
+                            socket.on("framesent", lambda *_: count("websocket_sent"))
+                            socket.on("socketerror", lambda *_: count("websocket_errors"))
+                        else:
+                            count("other_websockets")
 
                     page.on("websocket", websocket_opened)
                     phase = time.perf_counter()
                     # Do not gate a valid QR response on stylesheet/module loading
                     # or DOMContentLoaded. The page continues loading normally.
-                    await page.goto(target, wait_until="commit", timeout=timeout * 1000)
+                    navigation = await page.goto(target, wait_until="commit", timeout=timeout * 1000)
+                    diagnostics["navigation_http_status"] = navigation.status if navigation else None
                     timings["checkout_navigation_ms"] = round((time.perf_counter() - phase) * 1000)
                     phase = time.perf_counter()
 
@@ -305,15 +343,22 @@ async def get_lava_sbp_url(value: str) -> tuple[str | None, dict]:
     if _resolver is None:
         _resolver = LavaCheckoutResolver(channel=settings.lava_browser_channel, headed=settings.lava_browser_headed,
                                          concurrency=settings.lava_browser_concurrency)
+    diagnostics = {}
+    started = time.perf_counter()
     try:
-        result = await _resolver.resolve(value, timeout=settings.lava_qr_timeout_seconds)
+        result = await _resolver.resolve(value, timeout=settings.lava_qr_timeout_seconds, _diagnostics=diagnostics)
         return result.url, {"elapsed_ms": result.elapsed_ms, "source": result.source, "timings_ms": result.timings_ms,
                             "static_cache_hits": result.static_cache_hits, "static_cache_misses": result.static_cache_misses,
                             "response_stage": result.response_stage, "response_http_status": result.response_http_status,
                             "response_api_status": result.response_api_status}
-    except Exception:
+    except Exception as exc:
         # The checkout URL and browser exception can contain payment tokens.
-        return None, {"error": "Lava checkout did not provide a direct NSPK QR within the time limit"}
+        reason = "timeout" if isinstance(exc, TimeoutError) else "browser_error"
+        elapsed_ms = round((time.perf_counter() - started) * 1000)
+        logger.warning("Lava QR extraction failed reason=%s elapsed_ms=%s diagnostics=%s",
+                       reason, elapsed_ms, diagnostics)
+        return None, {"error": "Lava QR extraction timed out" if reason == "timeout" else "Lava QR browser flow failed",
+                      "error_code": reason, "elapsed_ms": elapsed_ms, "diagnostics": diagnostics}
 
 
 async def close_lava_browser():

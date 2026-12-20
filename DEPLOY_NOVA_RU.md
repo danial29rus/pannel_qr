@@ -271,6 +271,12 @@ Playwright пока остаётся для запуска штатного пр
 Чтение кадров использует событие
 [`framereceived` Playwright](https://playwright.dev/python/docs/api/class-websocket#web-socket-event-frame-received).
 
+При ошибке извлечения API пишет `Lava QR extraction failed` с причиной
+`timeout` или `browser_error`, длительностью и диагностикой: этапами загрузки,
+HTTP-кодами формы, счётчиками сообщений WebSocket и ошибок страницы/сети.
+Содержимое сообщений, URL заказов, токены и тексты исключений не логируются.
+Эти данные нужны для определения причины 502; сам по себе 502 её не указывает.
+
 Порядок объединения Compose и import Caddy сверены с
 [Docker Compose](https://docs.docker.com/compose/how-tos/multiple-compose-files/merge/) и
 [документацией Caddy](https://caddyserver.com/docs/caddyfile/directives/import).

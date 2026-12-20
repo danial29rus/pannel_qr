@@ -12,6 +12,52 @@ INVOICE = "https://pay.lava.ru/invoice/9bb1bbce-3ebb-4b38-b619-bebeaa7ecb0b"
 INVOICE_ID = INVOICE.rsplit("/", 1)[1]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error,code", [(TimeoutError("private-token"), "timeout"),
+                                      (RuntimeError("private-token"), "browser_error")])
+async def test_failure_logs_classification_without_exception_secrets(monkeypatch, caplog, error, code):
+    import app.payments.lava_checkout as checkout
+    from types import SimpleNamespace
+    resolver = SimpleNamespace(resolve=AsyncMock(side_effect=error))
+    monkeypatch.setattr(checkout, "_resolver", resolver)
+    url, details = await checkout.get_lava_sbp_url(INVOICE)
+    assert url is None and details["error_code"] == code
+    assert "private-token" not in caplog.text
+    assert INVOICE not in caplog.text
+    assert "private-token" not in str(details)
+
+
+@pytest.mark.asyncio
+async def test_browser_timeout_keeps_safe_progress_diagnostics(monkeypatch):
+    if not os.environ.get("RUN_BROWSER_TESTS"):
+        pytest.skip("Set RUN_BROWSER_TESTS=1 to run Chromium fixture tests")
+    from playwright.async_api import BrowserContext
+    original_new_page = BrowserContext.new_page
+
+    async def fixture_page(context):
+        page = await original_new_page(context)
+        await page.route("https://pay.lava.ru/**", lambda route: route.fulfill(
+            content_type="text/html", body='<script>fetch("https://a.lava.ru/api/v1/finance/pay-form/step-one"); throw new Error("private-token")</script>'))
+        await page.route("https://a.lava.ru/**", lambda route: route.fulfill(
+            status=403, content_type="text/html", body="private-token"))
+        return page
+
+    monkeypatch.setattr(BrowserContext, "new_page", fixture_page)
+    resolver = LavaCheckoutResolver(channel=os.environ.get("BROWSER_TEST_CHANNEL"))
+    diagnostics = {}
+    try:
+        with pytest.raises(TimeoutError):
+            await resolver.resolve(INVOICE, timeout=3, _diagnostics=diagnostics)
+        assert diagnostics["navigation_http_status"] == 200
+        assert diagnostics["step_one_http_status"] == 403
+        assert diagnostics["page_errors"] == 1
+        assert diagnostics["websocket_opened"] == 0
+        assert "private-token" not in str(diagnostics)
+        assert INVOICE not in str(diagnostics)
+    finally:
+        await resolver.close()
+
+
 @pytest.mark.parametrize("binary", [False, True])
 def test_websocket_payment_data_requires_matching_invoice(binary):
     payload = {"invoice_id": INVOICE_ID, "type": "update_payment_data",
