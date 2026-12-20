@@ -100,6 +100,23 @@ def main() -> int:
     print(f"Partner HTTP create time: {elapsed:.3f} s")
     duration = payment.get("qr_acquisition_ms")
     print(f"Panel QR acquisition time: {duration / 1000:.3f} s" if isinstance(duration, (int, float)) else "Panel QR acquisition time: not measured; check deployed version")
+    timings = payment.get("qr_timings_ms") or {}
+    for key, label in (
+        ("panel_before_provider_ms", "Panel routing/auth/queue"),
+        ("provider_total_ms", "Provider work including retries"),
+        ("provider_api_ms", "Store API / create invoice (last attempt)"),
+        ("qr_extraction_ms", "QR extraction (last attempt)"),
+        ("browser_queue_ms", "  Browser queue"),
+        ("browser_startup_ms", "  Browser startup"),
+        ("checkout_navigation_ms", "  Checkout page navigation"),
+        ("checkout_wait_ms", "  Checkout QR wait"),
+        ("lava_info_ms", "    Lava invoice info"),
+        ("lava_step_one_ms", "    Lava step one"),
+        ("lava_step_two_ms", "    Lava step two"),
+    ):
+        value = timings.get(key)
+        if isinstance(value, (int, float)):
+            print(f"{label}: {value / 1000:.3f} s")
     print(f"QR URL: {qr_url}")
     return 0
 

@@ -4,10 +4,40 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.payments.lava_checkout import LavaCheckoutResolver, direct_nspk_url, is_lava_checkout, sbp_page_url
+from app.payments.lava_checkout import LavaCheckoutResolver, StaticAssetCache, direct_nspk_url, is_lava_checkout, sbp_page_url
 
 
 INVOICE = "https://pay.lava.ru/invoice/9bb1bbce-3ebb-4b38-b619-bebeaa7ecb0b"
+
+
+def test_static_cache_is_bounded_and_expires(monkeypatch):
+    import app.payments.lava_checkout as checkout
+    clock = [100.0]
+    monkeypatch.setattr(checkout.time, "monotonic", lambda: clock[0])
+    cache = StaticAssetCache(max_bytes=6, max_entries=2, ttl=30)
+    headers = {"content-type": "application/javascript", "cache-control": "public,max-age=5", "content-encoding": "gzip"}
+    first, second = "https://pay.lava.ru/assets/first-Abc12345.js", "https://pay.lava.ru/assets/second-Abc12345.js"
+    assert cache.put(first, b"1234", headers)
+    assert "content-encoding" not in cache.get(first)[1]
+    assert cache.put(second, b"5678", headers)
+    assert cache.get(first) is None  # Byte budget evicted the older asset.
+    clock[0] = 106.0
+    assert cache.get(second) is None  # Honour the shorter server max-age.
+
+
+@pytest.mark.parametrize("url,headers", [
+    (INVOICE, {"content-type": "application/javascript"}),
+    ("https://a.lava.ru/api/v1/finance/pay-form/step-one", {"content-type": "application/javascript"}),
+    ("https://pay.lava.ru/assets/index-Abc12345.js?invoice=private", {"content-type": "application/javascript"}),
+    ("https://pay.lava.ru/assets/index-Abc12345.js", {"content-type": "application/json"}),
+    ("https://pay.lava.ru/assets/index-Abc12345.js", {"content-type": "application/javascript", "set-cookie": "private"}),
+    ("https://pay.lava.ru/assets/index-Abc12345.js", {"content-type": "application/javascript", "cache-control": "no-store"}),
+    ("https://pay.lava.ru/assets/index-Abc12345.js", {"content-type": "application/javascript", "vary": "Cookie"}),
+])
+def test_static_cache_never_shares_invoice_data_or_private_responses(url, headers):
+    cache = StaticAssetCache()
+    assert not cache.put(url, b"private", headers)
+    assert cache.get(url) is None
 
 
 def test_lava_url_validation():
@@ -71,6 +101,55 @@ async def test_browser_extracts_dynamic_qr_and_reuses_process(monkeypatch, sourc
         assert first.url == second.url == "https://qr.nspk.ru/TEST"
         assert first.source == second.source == source
         assert first.elapsed_ms > 0 and second.elapsed_ms > 0
+        assert "browser_startup_ms" in second.timings_ms
         print(f"fixture {source}: cold={first.elapsed_ms} ms warm={second.elapsed_ms} ms")
+    finally:
+        await resolver.close()
+
+
+@pytest.mark.asyncio
+async def test_browser_reuses_public_js_but_fetches_each_invoice_fresh(monkeypatch):
+    if not os.environ.get("RUN_BROWSER_TESTS"):
+        pytest.skip("Set RUN_BROWSER_TESTS=1 to run Chromium fixture tests")
+    from playwright.async_api import BrowserContext, Route
+    import asyncio
+    original_new_page, original_continue = BrowserContext.new_page, Route.continue_
+    downloads = []
+    pages = []
+
+    async def continue_request(route, **kwargs):
+        if route.request.url == "https://pay.lava.ru/assets/fixture-Abc12345.js":
+            downloads.append(route.request.url)
+            await route.fulfill(content_type="application/javascript", headers={"cache-control": "public,max-age=3600"},
+                                body='fetch("https://a.lava.ru/api/v1/finance/pay-form/step-one")')
+        else:
+            await original_continue(route, **kwargs)
+
+    async def fixture_page(context):
+        page = await original_new_page(context)
+        pages.append(page)
+        index = len(pages)
+        await page.route("https://pay.lava.ru/invoice/**", lambda route: route.fulfill(
+            content_type="text/html", body='<html><script src="/assets/fixture-Abc12345.js"></script></html>'))
+
+        async def api_response(route):
+            await asyncio.sleep(0.05)
+            await route.fulfill(content_type="application/json", headers={"Access-Control-Allow-Origin": "https://pay.lava.ru"},
+                                body='{"data":{"url":"https://qr.nspk.ru/TEST-' + str(index) + '"}}')
+
+        await page.route("https://a.lava.ru/**", api_response)
+        return page
+
+    monkeypatch.setattr(Route, "continue_", continue_request)
+    monkeypatch.setattr(BrowserContext, "new_page", fixture_page)
+    resolver = LavaCheckoutResolver(channel=os.environ.get("BROWSER_TEST_CHANNEL"))
+    try:
+        first = await resolver.resolve(INVOICE, timeout=10)
+        second = await resolver.resolve(INVOICE[:-1] + "c", timeout=10)
+        assert first.url == "https://qr.nspk.ru/TEST-1"
+        assert second.url == "https://qr.nspk.ru/TEST-2"
+        assert len(downloads) == 1
+        assert first.static_cache_misses == 1 and second.static_cache_hits == 1
+        assert "lava_step_one_ms" in second.timings_ms
     finally:
         await resolver.close()

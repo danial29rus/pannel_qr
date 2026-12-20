@@ -221,7 +221,9 @@ class JsonApiAdapter:
     async def create_payment(self, request: CreatePaymentRequest) -> ProviderPayment:
         self.validate_payment_request(request)
         body = _render(self.request_template, self._context(request))
+        phase = time.perf_counter()
         payload = await self._request("POST", self.create_url, body=body)
+        timings_ms = {"provider_api_ms": round((time.perf_counter() - phase) * 1000)}
         id_path = self.response_paths.get("id", "transaction_id")
         external_id = _path_value(payload, str(id_path)) if id_path else None
         external_id = str(external_id or request.reference)
@@ -240,6 +242,7 @@ class JsonApiAdapter:
             qr_url = None
         payment_url = hosted_payment_url
         sbp_result = None
+        phase = time.perf_counter()
         if self.extract_sbp_qr and not qr_url:
             if is_lava_checkout(hosted_payment_url):
                 extracted_url, sbp_result = await get_lava_sbp_url(hosted_payment_url)
@@ -261,6 +264,9 @@ class JsonApiAdapter:
                     f"Provider checkout did not produce a direct https://qr.nspk.ru/ link ({detail})", 503,
                 )
             qr_url = extracted_url
+        timings_ms["qr_extraction_ms"] = round((time.perf_counter() - phase) * 1000)
+        if isinstance(sbp_result, dict):
+            timings_ms.update(sbp_result.get("timings_ms") or {})
         if request.extra.get("_require_direct_qr") and not qr_url:
             raise RetryableProviderError("Provider did not return a direct https://qr.nspk.ru/ link", 503)
         if qr_url:
@@ -276,6 +282,7 @@ class JsonApiAdapter:
                 "hosted_payment_url": hosted_payment_url,
                 "sbp": sbp_result,
                 "remote": payload,
+                "timings_ms": timings_ms,
             },
         )
 

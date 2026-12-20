@@ -37,8 +37,14 @@ async def test_qr_duration_includes_server_request_time_and_survives_status_upda
     finally:
         request_started_at.reset(token)
     assert transaction.qr_acquisition_ms == expected
+    timings = transaction.extra.get("_qr_timings_ms")
+    if expected is not None:
+        assert "provider_total_ms" in timings
+    else:
+        assert timings is None
     await service.apply_provider_update(None, transaction, ProviderPayment(external_id="remote-1", state=TransactionState.pending, payload={"status": "pending"}))
     assert transaction.qr_acquisition_ms == expected
+    assert transaction.extra.get("_qr_timings_ms") == timings
 
 
 @pytest.mark.asyncio

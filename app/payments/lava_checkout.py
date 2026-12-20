@@ -5,12 +5,67 @@ isolated per invoice. The first valid NSPK URL from the checkout response or DOM
 wins; images, fonts and unrelated third-party requests are not needed.
 """
 import asyncio
+from collections import OrderedDict
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import re
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
 from app.core.config import get_settings
+
+
+_STATIC_ASSET = re.compile(r"^/assets/[A-Za-z0-9_@.-]+-[A-Za-z0-9_-]{6,}\.(?:js|css)$")
+
+
+class StaticAssetCache:
+    """Bounded cache for public, versioned Lava JS/CSS only; never payment data."""
+    def __init__(self, *, max_bytes=16 * 1024 * 1024, max_entries=128, ttl=3600):
+        self.max_bytes, self.max_entries, self.ttl = max_bytes, max_entries, ttl
+        self._items = OrderedDict()
+        self._bytes = 0
+
+    @staticmethod
+    def eligible(url: str) -> bool:
+        parsed = urlsplit(url)
+        return (parsed.scheme == "https" and parsed.netloc == "pay.lava.ru"
+                and not parsed.query and not parsed.fragment and bool(_STATIC_ASSET.fullmatch(parsed.path)))
+
+    def get(self, url: str):
+        entry = self._items.get(url)
+        if entry is None:
+            return None
+        if entry[0] <= time.monotonic():
+            self._bytes -= len(self._items.pop(url)[1])
+            return None
+        self._items.move_to_end(url)
+        return entry[1], dict(entry[2])
+
+    def put(self, url: str, body: bytes, headers: dict) -> bool:
+        control = headers.get("cache-control", "").lower()
+        content_type = headers.get("content-type", "").lower()
+        vary = headers.get("vary", "").lower()
+        if (not self.eligible(url) or len(body) > self.max_bytes or "set-cookie" in headers
+                or "no-store" in control or "no-cache" in control or "private" in control
+                or any(name in vary for name in ("cookie", "authorization", "*"))
+                or not any(kind in content_type for kind in ("javascript", "text/css"))):
+            return False
+        max_age = re.search(r"(?:^|,)\s*max-age=(\d+)", control)
+        ttl = min(self.ttl, int(max_age.group(1))) if max_age else self.ttl
+        if ttl <= 0:
+            return False
+        old = self._items.pop(url, None)
+        if old is not None:
+            self._bytes -= len(old[1])
+        while self._items and (self._bytes + len(body) > self.max_bytes or len(self._items) >= self.max_entries):
+            _, old = self._items.popitem(last=False)
+            self._bytes -= len(old[1])
+        # response.body() is decoded: replay neither Content-Encoding nor old
+        # Content-Length, and never cache/replay cookies or authorization.
+        safe_headers = {key: headers[key] for key in ("content-type", "cache-control", "access-control-allow-origin") if key in headers}
+        self._items[url] = (time.monotonic() + ttl, body, safe_headers)
+        self._bytes += len(body)
+        return True
 
 
 def direct_nspk_url(value: object) -> str | None:
@@ -62,6 +117,9 @@ class LavaQrResult:
     url: str
     elapsed_ms: int
     source: str
+    timings_ms: dict[str, int] = field(default_factory=dict)
+    static_cache_hits: int = 0
+    static_cache_misses: int = 0
 
 
 class LavaCheckoutResolver:
@@ -72,6 +130,7 @@ class LavaCheckoutResolver:
         self._playwright = None
         self._start_lock = asyncio.Lock()
         self._slots = asyncio.Semaphore(concurrency)
+        self._assets = StaticAssetCache()
 
     async def _get_browser(self):
         async with self._start_lock:
@@ -85,12 +144,19 @@ class LavaCheckoutResolver:
     async def resolve(self, value: str, *, timeout=20) -> LavaQrResult:
         target = sbp_page_url(value)
         started = time.perf_counter()
+        timings = {}
+        cache_counts = {"hits": 0, "misses": 0}
         # Bound queueing, browser startup, navigation and QR generation together.
         async with asyncio.timeout(timeout):
             async with self._slots:
+                timings["browser_queue_ms"] = round((time.perf_counter() - started) * 1000)
+                phase = time.perf_counter()
                 browser = await self._get_browser()
+                timings["browser_startup_ms"] = round((time.perf_counter() - phase) * 1000)
+                phase = time.perf_counter()
                 context = await browser.new_context(locale="ru-RU", service_workers="block")
                 tasks = set()
+                replayed_assets = set()
                 try:
                     async def filter_request(route):
                         url = urlsplit(route.request.url)
@@ -98,21 +164,53 @@ class LavaCheckoutResolver:
                                 or route.request.resource_type in {"image", "media", "font"}):
                             await route.abort()
                         else:
+                            if route.request.method == "GET" and self._assets.eligible(route.request.url) and "authorization" not in route.request.headers:
+                                cached = self._assets.get(route.request.url)
+                                if cached is not None:
+                                    cache_counts["hits"] += 1
+                                    replayed_assets.add(route.request.url)
+                                    await route.fulfill(status=200, body=cached[0], headers=cached[1])
+                                    return
+                                cache_counts["misses"] += 1
                             await route.continue_()
 
                     await context.route("**/*", filter_request)
                     page = await context.new_page()
+                    timings["browser_context_ms"] = round((time.perf_counter() - phase) * 1000)
                     found = asyncio.get_running_loop().create_future()
+                    network_started = {}
+
+                    def request_started(request):
+                        if urlsplit(request.url).netloc == "a.lava.ru":
+                            network_started[request] = time.perf_counter()
+
+                    page.on("request", request_started)
 
                     async def read_response(response):
                         parsed = urlsplit(response.url)
+                        if self._assets.eligible(response.url) and response.status == 200 and "authorization" not in response.request.headers:
+                            if response.url in replayed_assets:
+                                return
+                            try:
+                                self._assets.put(response.url, await response.body(), response.headers)
+                            except Exception:
+                                pass
+                            return
                         if (parsed.netloc != "a.lava.ru" or not parsed.path.startswith("/api/v1/finance/pay-form/")
                                 or response.status != 200):
                             return
                         try:
-                            url = _response_qr(await response.json())
+                            payload = await response.json()
+                            url = _response_qr(payload)
                         except Exception:
                             return
+                        key = {"/api/v1/finance/pay-form/invoices/info": "lava_info_ms",
+                               "/api/v1/finance/pay-form/step-one": "lava_step_one_ms",
+                               "/api/v1/finance/pay-form/step-two/sbp": "lava_step_two_ms",
+                               "/api/v1/finance/pay-form/step-two/sbp-url": "lava_step_two_ms"}.get(parsed.path)
+                        request_start = network_started.pop(response.request, None)
+                        if key and request_start is not None:
+                            timings[key] = timings.get(key, 0) + round((time.perf_counter() - request_start) * 1000)
                         if url and not found.done():
                             found.set_result((url, "response"))
 
@@ -122,7 +220,10 @@ class LavaCheckoutResolver:
                         task.add_done_callback(tasks.discard)
 
                     page.on("response", response_received)
+                    phase = time.perf_counter()
                     await page.goto(target, wait_until="domcontentloaded", timeout=timeout * 1000)
+                    timings["checkout_navigation_ms"] = round((time.perf_counter() - phase) * 1000)
+                    phase = time.perf_counter()
 
                     async def read_dom():
                         link = page.locator('a[href^="https://qr.nspk.ru/"]').first
@@ -134,7 +235,9 @@ class LavaCheckoutResolver:
                     dom_task = asyncio.create_task(read_dom())
                     tasks.add(dom_task)
                     url, source = await found
-                    return LavaQrResult(url, max(0, round((time.perf_counter() - started) * 1000)), source)
+                    timings["checkout_wait_ms"] = round((time.perf_counter() - phase) * 1000)
+                    return LavaQrResult(url, max(0, round((time.perf_counter() - started) * 1000)), source,
+                                        timings, cache_counts["hits"], cache_counts["misses"])
                 finally:
                     for task in tasks:
                         task.cancel()
@@ -161,7 +264,8 @@ async def get_lava_sbp_url(value: str) -> tuple[str | None, dict]:
                                          concurrency=settings.lava_browser_concurrency)
     try:
         result = await _resolver.resolve(value, timeout=settings.lava_qr_timeout_seconds)
-        return result.url, {"elapsed_ms": result.elapsed_ms, "source": result.source}
+        return result.url, {"elapsed_ms": result.elapsed_ms, "source": result.source, "timings_ms": result.timings_ms,
+                            "static_cache_hits": result.static_cache_hits, "static_cache_misses": result.static_cache_misses}
     except Exception:
         # The checkout URL and browser exception can contain payment tokens.
         return None, {"error": "Lava checkout did not provide a direct NSPK QR within the time limit"}

@@ -27,7 +27,9 @@ async def run(args):
             try:
                 result = await resolver.resolve(args.url, timeout=args.timeout)
                 results.append({"attempt": attempt, "qr_url": result.url,
-                                "elapsed_ms": result.elapsed_ms, "source": result.source})
+                                "elapsed_ms": result.elapsed_ms, "source": result.source,
+                                "timings_ms": result.timings_ms, "static_cache_hits": result.static_cache_hits,
+                                "static_cache_misses": result.static_cache_misses})
             except TimeoutError:
                 results.append({"attempt": attempt, "elapsed_ms": round((time.perf_counter() - started) * 1000),
                                 "error": "Lava did not display a direct NSPK link before timeout"})

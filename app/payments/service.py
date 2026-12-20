@@ -187,6 +187,7 @@ async def create_transaction(session: AsyncSession, payload: TransactionCreate, 
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     max_attempts = max(1, min(int(provider.settings.get("max_attempts", 3)), 8))
+    provider_started = time.perf_counter()
     for attempt in range(1, max_attempts + 1):
         try:
             provider_payment = await adapter.create_payment(request)
@@ -241,6 +242,10 @@ async def create_transaction(session: AsyncSession, payload: TransactionCreate, 
     transaction.payment_url = (provider_payment.payload or {}).get("payment_url")
     if transaction.payment_url and transaction.payment_url.startswith("https://qr.nspk.ru/"):
         transaction.qr_acquisition_ms = max(0, round((time.perf_counter() - started) * 1000))
+        timings = dict((provider_payment.payload or {}).get("timings_ms") or {})
+        timings["panel_before_provider_ms"] = max(0, round((provider_started - started) * 1000))
+        timings["provider_total_ms"] = max(0, round((time.perf_counter() - provider_started) * 1000))
+        transaction.extra = {**(transaction.extra or {}), "_qr_timings_ms": timings}
     transaction.raw_provider_payload = provider_payment.payload
     transaction.settled_amount = provider_payment.settled_amount
     transaction.fee_amount = provider_payment.fee_amount
