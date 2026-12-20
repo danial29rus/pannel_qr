@@ -120,6 +120,9 @@ class LavaQrResult:
     timings_ms: dict[str, int] = field(default_factory=dict)
     static_cache_hits: int = 0
     static_cache_misses: int = 0
+    response_stage: str | None = None
+    response_http_status: int | None = None
+    response_api_status: int | None = None
 
 
 class LavaCheckoutResolver:
@@ -197,7 +200,7 @@ class LavaCheckoutResolver:
                                 pass
                             return
                         if (parsed.netloc != "a.lava.ru" or not parsed.path.startswith("/api/v1/finance/pay-form/")
-                                or response.status != 200):
+                                or not 200 <= response.status < 300):
                             return
                         try:
                             payload = await response.json()
@@ -212,7 +215,11 @@ class LavaCheckoutResolver:
                         if key and request_start is not None:
                             timings[key] = timings.get(key, 0) + round((time.perf_counter() - request_start) * 1000)
                         if url and not found.done():
-                            found.set_result((url, "response"))
+                            timings["qr_ready_ms"] = round((time.perf_counter() - started) * 1000)
+                            stage = {"lava_info_ms": "invoice-info", "lava_step_one_ms": "step-one",
+                                     "lava_step_two_ms": "step-two"}.get(key, "pay-form")
+                            found.set_result((url, "response", stage, response.status,
+                                              payload.get("status") if isinstance(payload.get("status"), int) else None))
 
                     def response_received(response):
                         task = asyncio.create_task(read_response(response))
@@ -221,7 +228,9 @@ class LavaCheckoutResolver:
 
                     page.on("response", response_received)
                     phase = time.perf_counter()
-                    await page.goto(target, wait_until="domcontentloaded", timeout=timeout * 1000)
+                    # Do not gate a valid QR response on stylesheet/module loading
+                    # or DOMContentLoaded. The page continues loading normally.
+                    await page.goto(target, wait_until="commit", timeout=timeout * 1000)
                     timings["checkout_navigation_ms"] = round((time.perf_counter() - phase) * 1000)
                     phase = time.perf_counter()
 
@@ -230,14 +239,15 @@ class LavaCheckoutResolver:
                         await link.wait_for(state="attached", timeout=timeout * 1000)
                         url = direct_nspk_url(await link.get_attribute("href"))
                         if url and not found.done():
-                            found.set_result((url, "dom"))
+                            timings["qr_ready_ms"] = round((time.perf_counter() - started) * 1000)
+                            found.set_result((url, "dom", "dom", None, None))
 
                     dom_task = asyncio.create_task(read_dom())
                     tasks.add(dom_task)
-                    url, source = await found
+                    url, source, stage, http_status, api_status = await found
                     timings["checkout_wait_ms"] = round((time.perf_counter() - phase) * 1000)
                     return LavaQrResult(url, max(0, round((time.perf_counter() - started) * 1000)), source,
-                                        timings, cache_counts["hits"], cache_counts["misses"])
+                                        timings, cache_counts["hits"], cache_counts["misses"], stage, http_status, api_status)
                 finally:
                     for task in tasks:
                         task.cancel()
@@ -265,7 +275,9 @@ async def get_lava_sbp_url(value: str) -> tuple[str | None, dict]:
     try:
         result = await _resolver.resolve(value, timeout=settings.lava_qr_timeout_seconds)
         return result.url, {"elapsed_ms": result.elapsed_ms, "source": result.source, "timings_ms": result.timings_ms,
-                            "static_cache_hits": result.static_cache_hits, "static_cache_misses": result.static_cache_misses}
+                            "static_cache_hits": result.static_cache_hits, "static_cache_misses": result.static_cache_misses,
+                            "response_stage": result.response_stage, "response_http_status": result.response_http_status,
+                            "response_api_status": result.response_api_status}
     except Exception:
         # The checkout URL and browser exception can contain payment tokens.
         return None, {"error": "Lava checkout did not provide a direct NSPK QR within the time limit"}

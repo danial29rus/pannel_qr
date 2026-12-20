@@ -283,6 +283,7 @@ class JsonApiAdapter:
                 "sbp": sbp_result,
                 "remote": payload,
                 "timings_ms": timings_ms,
+                "qr_source": f"lava.{sbp_result['response_stage']}" if isinstance(sbp_result, dict) and sbp_result.get("response_stage") else None,
             },
         )
 

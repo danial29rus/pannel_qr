@@ -470,6 +470,7 @@ class ExternalPaymentResponse(BaseModel):
     qr_url: str | None
     qr_acquisition_ms: int | None = None
     qr_timings_ms: dict[str, int] | None = None
+    qr_source: str | None = None
     expires_at: datetime
 
 
@@ -510,6 +511,7 @@ class MerchantQrPaymentResponse(BaseModel):
     payment_url: str | None
     qr_acquisition_ms: int | None = None
     qr_timings_ms: dict[str, int] | None = None
+    qr_source: str | None = None
 
 
 class SupportConversationCreate(BaseModel):

@@ -40,7 +40,8 @@ async def test_unified_qr_uses_project_bearer_and_returns_persisted_duration(mon
     merchant_id = str(uuid4())
     transaction = SimpleNamespace(id=uuid4(), created_at=datetime.now(UTC), amount=Decimal("100"),
                                   currency="RUB", payment_url="https://qr.nspk.ru/TEST", qr_acquisition_ms=6131,
-                                  extra={"_qr_timings_ms": {"provider_api_ms": 1000, "qr_extraction_ms": 5000}})
+                                  extra={"_qr_timings_ms": {"provider_api_ms": 1000, "qr_extraction_ms": 5000},
+                                         "_qr_source": "lava.step-one"})
 
     class Scope:
         async def __aenter__(self):
@@ -67,6 +68,7 @@ async def test_unified_qr_uses_project_bearer_and_returns_persisted_duration(mon
     assert response.payment_url == "https://qr.nspk.ru/TEST"
     assert response.qr_acquisition_ms == 6131
     assert response.qr_timings_ms == {"provider_api_ms": 1000, "qr_extraction_ms": 5000}
+    assert response.qr_source == "lava.step-one"
 
 
 @pytest.mark.asyncio

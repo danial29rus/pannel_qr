@@ -246,6 +246,7 @@ async def create_transaction(session: AsyncSession, payload: TransactionCreate, 
         timings["panel_before_provider_ms"] = max(0, round((provider_started - started) * 1000))
         timings["provider_total_ms"] = max(0, round((time.perf_counter() - provider_started) * 1000))
         transaction.extra = {**(transaction.extra or {}), "_qr_timings_ms": timings}
+        transaction.extra["_qr_source"] = (provider_payment.payload or {}).get("qr_source")
     transaction.raw_provider_payload = provider_payment.payload
     transaction.settled_amount = provider_payment.settled_amount
     transaction.fee_amount = provider_payment.fee_amount

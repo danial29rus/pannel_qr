@@ -96,6 +96,8 @@ def main() -> int:
         print(f"After a lost response, retry with --merchant-transaction-id {merchant_id}", file=sys.stderr)
         return 1
     print(f"Panel payment ID: {payment.get('id')}")
+    if payment.get("qr_source"):
+        print(f"QR source: {payment['qr_source']}")
     print(f"Amount: {payment['amount']} {payment['currency']}")
     print(f"Partner HTTP create time: {elapsed:.3f} s")
     duration = payment.get("qr_acquisition_ms")
@@ -108,8 +110,10 @@ def main() -> int:
         ("qr_extraction_ms", "QR extraction (last attempt)"),
         ("browser_queue_ms", "  Browser queue"),
         ("browser_startup_ms", "  Browser startup"),
+        ("browser_context_ms", "  Browser context"),
         ("checkout_navigation_ms", "  Checkout page navigation"),
         ("checkout_wait_ms", "  Checkout QR wait"),
+        ("qr_ready_ms", "  First ready QR from checkout start"),
         ("lava_info_ms", "    Lava invoice info"),
         ("lava_step_one_ms", "    Lava step one"),
         ("lava_step_two_ms", "    Lava step two"),

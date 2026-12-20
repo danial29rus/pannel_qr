@@ -244,6 +244,21 @@ docker compose --env-file .env.production -f docker-compose.prod.yml up -d --bui
 
 Новых миграций БД и изменений ключей для этой оптимизации не требуется.
 
+### Ранний возврат из step-one
+
+Если `step-one` уже вернул `data.url` с прямой NSPK-ссылкой, готовый результат
+используется сразу. `status: 202` и `status_check: false` внутри JSON сами по себе
+не означают отсутствие QR. HTTP-код проверяется отдельно: допускаются ответы 2xx
+с валидной ссылкой. JSON читается и при `Content-Type: text/html`, как в ответе PHP Lava.
+
+Навигация ждёт только начала загрузки документа (`commit`), а не DOMContentLoaded:
+готовый QR не удерживается до окончания загрузки CSS/модулей. В ответе API и CLI
+поле `qr_source` показывает `lava.step-one`, `lava.step-two` или `lava.dom`.
+Метрика `qr_ready_ms` показывает момент первого получения ссылки относительно
+старта извлечения. `checkout_navigation_ms` теперь означает время до commit;
+для сравнения версий ориентироваться на общее время, а не только на этот вложенный этап.
+Таймауты не менялись.
+
 Порядок объединения Compose и import Caddy сверены с
 [Docker Compose](https://docs.docker.com/compose/how-tos/multiple-compose-files/merge/) и
 [документацией Caddy](https://caddyserver.com/docs/caddyfile/directives/import).

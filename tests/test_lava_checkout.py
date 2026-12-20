@@ -4,10 +4,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.payments.lava_checkout import LavaCheckoutResolver, StaticAssetCache, direct_nspk_url, is_lava_checkout, sbp_page_url
+from app.payments.lava_checkout import LavaCheckoutResolver, StaticAssetCache, _response_qr, direct_nspk_url, is_lava_checkout, sbp_page_url
 
 
 INVOICE = "https://pay.lava.ru/invoice/9bb1bbce-3ebb-4b38-b619-bebeaa7ecb0b"
+
+
+def test_step_one_body_202_with_ready_url_is_accepted():
+    payload = {"data": {"url": "https://qr.nspk.ru/TEST", "step_two_type": "qr", "fingerprint": False},
+               "status": 202, "status_check": False, "error": None}
+    assert _response_qr(payload) == "https://qr.nspk.ru/TEST"
 
 
 def test_static_cache_is_bounded_and_expires(monkeypatch):
@@ -100,9 +106,57 @@ async def test_browser_extracts_dynamic_qr_and_reuses_process(monkeypatch, sourc
         assert resolver._browser is browser
         assert first.url == second.url == "https://qr.nspk.ru/TEST"
         assert first.source == second.source == source
+        assert first.response_stage == ("step-one" if source == "response" else "dom")
         assert first.elapsed_ms > 0 and second.elapsed_ms > 0
         assert "browser_startup_ms" in second.timings_ms
         print(f"fixture {source}: cold={first.elapsed_ms} ms warm={second.elapsed_ms} ms")
+    finally:
+        await resolver.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("http_status", [200, 202])
+async def test_ready_step_one_does_not_wait_for_dom_or_step_two(monkeypatch, http_status):
+    if not os.environ.get("RUN_BROWSER_TESTS"):
+        pytest.skip("Set RUN_BROWSER_TESTS=1 to run Chromium fixture tests")
+    import asyncio
+    from playwright.async_api import BrowserContext, Error
+    original_new_page = BrowserContext.new_page
+    dom_loaded = []
+
+    async def fixture_page(context):
+        page = await original_new_page(context)
+        page.on("domcontentloaded", lambda *_: dom_loaded.append(True))
+        await page.route("https://pay.lava.ru/invoice/**", lambda route: route.fulfill(
+            content_type="text/html", body='<html><script>fetch("https://a.lava.ru/api/v1/finance/pay-form/step-one")</script><script defer src="/late-script.js"></script></html>'))
+
+        async def late_script(route):
+            await asyncio.sleep(4)
+            try:
+                await route.fulfill(content_type="application/javascript", body="")
+            except Error:
+                pass  # The context is already closed after obtaining the QR.
+
+        await page.route("https://pay.lava.ru/late-script.js", late_script)
+        # Match the actual PHP response: JSON body, text/html content type and
+        # API status=202/status_check=false despite an already usable data.url.
+        await page.route("https://a.lava.ru/**", lambda route: route.fulfill(
+            status=http_status, content_type="text/html; charset=UTF-8",
+            headers={"Access-Control-Allow-Origin": "https://pay.lava.ru"},
+            body='{"data":{"url":"https://qr.nspk.ru/READY","step_two_type":"qr"},"status":202,"status_check":false,"error":null}',
+        ))
+        return page
+
+    monkeypatch.setattr(BrowserContext, "new_page", fixture_page)
+    resolver = LavaCheckoutResolver(channel=os.environ.get("BROWSER_TEST_CHANNEL"))
+    try:
+        result = await resolver.resolve(INVOICE, timeout=10)
+        assert result.url == "https://qr.nspk.ru/READY"
+        assert result.response_stage == "step-one"
+        assert result.response_http_status == http_status
+        assert result.response_api_status == 202
+        assert "lava_step_two_ms" not in result.timings_ms
+        assert not dom_loaded
     finally:
         await resolver.close()
 

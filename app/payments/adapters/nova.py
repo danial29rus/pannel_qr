@@ -177,6 +177,7 @@ class NovaAdapter:
         if is_lava_checkout(payment.payload["hosted_payment_url"]):
             qr_url, details = await get_lava_sbp_url(payment.payload["hosted_payment_url"])
             payload = {**payment.payload, "lava_checkout": details, "qr_url": qr_url, "payment_url": qr_url}
+            payload["qr_source"] = f"lava.{details['response_stage']}" if details.get("response_stage") else None
             if not qr_url:
                 payload["error"] = {"code": "sbp_qr_unavailable", "message": "Lava checkout did not return a direct NSPK QR"}
             return ProviderPayment(

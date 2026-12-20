@@ -29,7 +29,8 @@ async def run(args):
                 results.append({"attempt": attempt, "qr_url": result.url,
                                 "elapsed_ms": result.elapsed_ms, "source": result.source,
                                 "timings_ms": result.timings_ms, "static_cache_hits": result.static_cache_hits,
-                                "static_cache_misses": result.static_cache_misses})
+                                "static_cache_misses": result.static_cache_misses, "response_stage": result.response_stage,
+                                "response_http_status": result.response_http_status})
             except TimeoutError:
                 results.append({"attempt": attempt, "elapsed_ms": round((time.perf_counter() - started) * 1000),
                                 "error": "Lava did not display a direct NSPK link before timeout"})

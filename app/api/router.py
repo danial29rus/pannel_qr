@@ -227,6 +227,7 @@ def _external_payment_response(transaction, transaction_id: uuid.UUID, expiry_mi
         qr_url=raw.get("qr_url") or transaction.payment_url,
         qr_acquisition_ms=getattr(transaction, "qr_acquisition_ms", None),
         qr_timings_ms=(getattr(transaction, "extra", None) or {}).get("_qr_timings_ms"),
+        qr_source=(getattr(transaction, "extra", None) or {}).get("_qr_source"),
         expires_at=transaction.created_at + timedelta(minutes=expiry_minutes),
     )
 
@@ -343,6 +344,7 @@ async def create_merchant_qr_payment(payload: MerchantQrPaymentCreate, request: 
             payment_url=transaction.payment_url,
             qr_acquisition_ms=getattr(transaction, "qr_acquisition_ms", None),
             qr_timings_ms=(getattr(transaction, "extra", None) or {}).get("_qr_timings_ms"),
+            qr_source=(getattr(transaction, "extra", None) or {}).get("_qr_source"),
         )
         await ExternalPlatformService.log_request(
             session, project_id, payload.merchant_transaction_id, request_payload, outcome="accepted", http_status=201,
