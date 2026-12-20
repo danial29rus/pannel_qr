@@ -45,6 +45,9 @@ services:
 
   api:
     build: .
+    # xvfb-run waits for SIGUSR1; running it as PID 1 can leave that wait stuck.
+    # Docker's init owns PID 1 so the wrapper can receive its startup signal.
+    init: true
     restart: unless-stopped
     environment:
       <<: *api_env

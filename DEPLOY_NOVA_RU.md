@@ -82,6 +82,18 @@ curl -fsS http://127.0.0.1:18280/ready
 Ошибка `libatomic.so.1` при запуске Playwright исправлена установкой `libatomic1`
 и `libstdc++6` до запуска его Node-драйвера.
 
+Если API находится в `Up (unhealthy)`, лог пустой, а `docker top` показывает только
+`xvfb-run` и Xvfb, обёртка может зависнуть на сигнале готовности, работая как PID 1.
+В Compose для API включён `init: true`. После получения этой правки достаточно
+пересоздать API на уже собранном образе:
+
+```bash
+cd /opt/panel-nova
+git pull --ff-only
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --no-deps --force-recreate api
+curl --retry 15 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:18280/ready
+```
+
 ## 3. Подключить домен к Caddy Nova
 
 ```bash
