@@ -14,6 +14,7 @@ export default function PartnerApiGuide({ project }) {
   }, [project?.id]);
   if (!project) return null;
   const base = window.location.origin;
+  const unifiedQrUrl = `${base}/api/v1/transactions/qr`;
   const createUrl = `${base}/api/v1/external/${encodeURIComponent(project.external_key)}/payments`;
   const statusUrl = `${createUrl}/{transaction_id}`;
   const copy = async (value) => {
@@ -55,7 +56,7 @@ export default function PartnerApiGuide({ project }) {
 
   return <article className="card partner-api-guide">
     <h3>Реквизиты интеграции партнёра</h3>
-    <p>Партнёру выдаются только входной Auth token и Secret key этого проекта. API token провайдера Витрина остаётся в настройках подключения.</p>
+    <p>Партнёру выдаются ключи выбранного проекта. Токен API магазина остаётся в настройках подключения.</p>
     <form className="partner-api-credentials" onSubmit={save}>
       <label>Webhook URL партнёра <small>необязательно для теста получения QR; сюда панель отправит финальный статус</small><input type="url" placeholder="https://merchant.example/payments/webhook" value={config.callback_url} onChange={(event) => setConfig((previous) => ({ ...previous, callback_url: event.target.value }))}/></label>
       {!revealed && <div className="partner-api-key-actions"><button type="button" onClick={generatePair}>Сгенерировать два ключа</button><button className="primary" disabled={saving || config.auth_token.length < 16 || config.secret_key.length < 16}>{saving ? "Сохраняем…" : "Сохранить ключи"}</button></div>}
@@ -63,7 +64,12 @@ export default function PartnerApiGuide({ project }) {
       {message && <p className="partner-api-message">{message}</p>}
     </form>
     <div className="partner-api-endpoint">
-      <div><small>Создание платежа</small><code>{createUrl}</code></div>
+      <div><small>Единый endpoint QR</small><code>{unifiedQrUrl}</code></div>
+      <button type="button" onClick={() => copy(unifiedQrUrl)}>Копировать URL QR</button>
+    </div>
+    <p>Для единого endpoint используйте <code>Authorization: Bearer &lt;Auth token проекта&gt;</code> и поля <code>amount</code>, <code>currency</code>, <code>merchant_transaction_id</code>. Проект определяется по токену. Secret key для этого endpoint не требуется.</p>
+    <div className="partner-api-endpoint">
+      <div><small>Альтернативный API с подписью: создание платежа</small><code>{createUrl}</code></div>
       <button type="button" onClick={() => copy(createUrl)}>Копировать URL</button>
     </div>
     <div className="partner-api-endpoint">

@@ -340,6 +340,7 @@ async def create_merchant_qr_payment(payload: MerchantQrPaymentCreate, request: 
             rate=project_rate,
             commission=transaction.amount * project_rate / 100,
             payment_url=transaction.payment_url,
+            qr_acquisition_ms=getattr(transaction, "qr_acquisition_ms", None),
         )
         await ExternalPlatformService.log_request(
             session, project_id, payload.merchant_transaction_id, request_payload, outcome="accepted", http_status=201,

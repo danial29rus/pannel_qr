@@ -507,6 +507,7 @@ class MerchantQrPaymentResponse(BaseModel):
     rate: Decimal
     commission: Decimal
     payment_url: str | None
+    qr_acquisition_ms: int | None = None
 
 
 class SupportConversationCreate(BaseModel):

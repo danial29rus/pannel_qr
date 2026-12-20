@@ -34,6 +34,40 @@ def request_for(method, path, body=b"", headers=None):
 
 
 @pytest.mark.asyncio
+async def test_unified_qr_uses_project_bearer_and_returns_persisted_duration(monkeypatch):
+    project = SimpleNamespace(id=uuid4(), payment_expiry_minutes=30,
+                              default_platform_fee_percent=Decimal("13"), external_key="nova-test")
+    merchant_id = str(uuid4())
+    transaction = SimpleNamespace(id=uuid4(), created_at=datetime.now(UTC), amount=Decimal("100"),
+                                  currency="RUB", payment_url="https://qr.nspk.ru/TEST", qr_acquisition_ms=6131)
+
+    class Scope:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+    session = SimpleNamespace(begin=lambda: Scope())
+    authenticate = AsyncMock(return_value=project)
+    create = AsyncMock(return_value=transaction)
+    monkeypatch.setattr(router_module.ExternalPlatformService, "project_for_token", authenticate)
+    monkeypatch.setattr(router_module.ExternalPlatformService, "log_request", AsyncMock())
+    monkeypatch.setattr(router_module.PaymentService, "create_merchant_qr_payment", create)
+    response = await create_merchant_qr_payment(
+        MerchantQrPaymentCreate(amount=Decimal("100"), currency="RUB", merchant_transaction_id=merchant_id),
+        request_for("POST", "/api/v1/transactions/qr", headers={"Authorization": "Bearer project-test-token"}),
+        session,
+    )
+    authenticate.assert_awaited_once_with(session, "project-test-token")
+    assert create.await_args.args[1] == project.id
+    assert response.id == transaction.id
+    assert response.merchant_transaction_id == merchant_id
+    assert response.payment_url == "https://qr.nspk.ru/TEST"
+    assert response.qr_acquisition_ms == 6131
+
+
+@pytest.mark.asyncio
 async def test_legacy_qr_422_explains_missing_fields_without_echoing_body(caplog):
     caplog.set_level(logging.WARNING, logger="app.main")
     async def override_session():
