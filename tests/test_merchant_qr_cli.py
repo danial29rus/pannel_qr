@@ -47,3 +47,20 @@ def test_merchant_cli_rejects_mismatched_response(changes):
 
 def test_merchant_cli_will_not_forward_token_through_redirect():
     assert cli.NoRedirect().redirect_request(None, None, 302, "Found", {}, "https://other.example") is None
+
+
+@pytest.mark.parametrize("error", [ConnectionResetError(54, "Connection reset by peer"),
+                                 cli.http.client.RemoteDisconnected("Disconnected")])
+def test_merchant_cli_keeps_uuid_after_connection_interruption(monkeypatch, capsys, error):
+    merchant_id = "e7de771c-c8ef-47fb-b232-4cf078e832a2"
+    class Opener:
+        def open(self, request, timeout):
+            raise error
+    monkeypatch.setattr(cli.urllib.request, "build_opener", lambda *_: Opener())
+    monkeypatch.setattr(cli.getpass, "getpass", lambda *_: "private-token")
+    monkeypatch.setattr(cli.sys, "argv", ["test_merchant_qr.py", "--merchant-transaction-id", merchant_id])
+    assert cli.main() == 1
+    output = capsys.readouterr()
+    assert "Connection interrupted" in output.err
+    assert f"--merchant-transaction-id {merchant_id}" in output.err
+    assert "private-token" not in output.err

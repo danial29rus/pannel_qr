@@ -5,11 +5,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.payments.lava_checkout import LavaCheckoutResolver, StaticAssetCache, _response_qr, _websocket_qr, direct_nspk_url, is_lava_checkout, sbp_page_url
+from app.payments.lava_checkout import LavaCheckoutResolver, StaticAssetCache, _response_qr, _websocket_qr, _safe_pay_form_state, direct_nspk_url, is_lava_checkout, sbp_page_url
 
 
 INVOICE = "https://pay.lava.ru/invoice/9bb1bbce-3ebb-4b38-b619-bebeaa7ecb0b"
 INVOICE_ID = INVOICE.rsplit("/", 1)[1]
+
+
+def test_pay_form_diagnostics_never_include_provider_secrets():
+    state = _safe_pay_form_state({"status": 400, "error": "private-token",
+        "data": {"url": "https://example.com/private-token", "fingerprint": True,
+                 "step_two_type": "private-token", "amount": 100, "qr_code": "private-token"}})
+    assert state == {"api_status": 400, "error_present": True, "direct_qr_present": False, "fingerprint": True}
 
 
 @pytest.mark.asyncio
@@ -28,7 +35,8 @@ async def test_failure_logs_classification_without_exception_secrets(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_browser_timeout_keeps_safe_progress_diagnostics(monkeypatch):
+@pytest.mark.parametrize("http_status", [200, 403])
+async def test_browser_timeout_keeps_safe_progress_diagnostics(monkeypatch, http_status):
     if not os.environ.get("RUN_BROWSER_TESTS"):
         pytest.skip("Set RUN_BROWSER_TESTS=1 to run Chromium fixture tests")
     from playwright.async_api import BrowserContext
@@ -39,7 +47,7 @@ async def test_browser_timeout_keeps_safe_progress_diagnostics(monkeypatch):
         await page.route("https://pay.lava.ru/**", lambda route: route.fulfill(
             content_type="text/html", body='<script>fetch("https://a.lava.ru/api/v1/finance/pay-form/step-one"); throw new Error("private-token")</script>'))
         await page.route("https://a.lava.ru/**", lambda route: route.fulfill(
-            status=403, content_type="text/html", body="private-token"))
+            status=http_status, content_type="text/html", body='{"status":400,"error":"private-token","data":{"fingerprint":true}}'))
         return page
 
     monkeypatch.setattr(BrowserContext, "new_page", fixture_page)
@@ -49,7 +57,10 @@ async def test_browser_timeout_keeps_safe_progress_diagnostics(monkeypatch):
         with pytest.raises(TimeoutError):
             await resolver.resolve(INVOICE, timeout=3, _diagnostics=diagnostics)
         assert diagnostics["navigation_http_status"] == 200
-        assert diagnostics["step_one_http_status"] == 403
+        assert diagnostics["step_one_http_status"] == http_status
+        if http_status == 200:
+            assert diagnostics["step_one_state"] == {"api_status": 400, "error_present": True,
+                                                     "direct_qr_present": False, "fingerprint": True}
         assert diagnostics["page_errors"] == 1
         assert diagnostics["websocket_opened"] == 0
         assert "private-token" not in str(diagnostics)

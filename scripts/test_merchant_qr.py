@@ -7,6 +7,7 @@ Does not open the QR, confirm payment or poll provider status.
 import argparse
 from decimal import Decimal, InvalidOperation
 import getpass
+import http.client
 import json
 import sys
 import time
@@ -42,6 +43,10 @@ def create_qr(url: str, amount: int, merchant_id: str, token: str, timeout: int)
         raise RuntimeError(f"HTTP {exc.code}: {message}") from exc
     except (urllib.error.URLError, TimeoutError) as exc:
         raise RuntimeError(f"Request failed: {exc}") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        # A reset/disconnect can happen after the server accepted the order.
+        # Keep the UUID retry hint in main(), and never retry with a new UUID.
+        raise RuntimeError("Connection interrupted before a complete response; the order may already exist") from exc
     except (ValueError, UnicodeError) as exc:
         raise RuntimeError("Server did not return valid JSON") from exc
     elapsed = time.perf_counter() - started

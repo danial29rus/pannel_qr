@@ -130,6 +130,25 @@ def _websocket_qr(message: object, invoice_id: str) -> str | None:
     return _response_qr(payload)
 
 
+def _safe_pay_form_state(payload: object) -> dict:
+    """Record protocol state, never provider messages, links or credentials."""
+    if not isinstance(payload, dict):
+        return {"object": False}
+    state = {"error_present": payload.get("error") is not None}
+    api_status = payload.get("status")
+    if type(api_status) is int:
+        state["api_status"] = api_status
+    data = payload.get("data")
+    if isinstance(data, dict):
+        state["direct_qr_present"] = _response_qr(payload) is not None
+        for key in ("fingerprint", "is_redirect", "is_need_get_info"):
+            if type(data.get(key)) is bool:
+                state[key] = data[key]
+        if data.get("step_two_type") in ("qr", "redirect", "sbp"):
+            state["step_two_type"] = data["step_two_type"]
+    return state
+
+
 @dataclass(frozen=True)
 class LavaQrResult:
     url: str
@@ -251,6 +270,7 @@ class LavaCheckoutResolver:
                             return
                         try:
                             payload = await response.json()
+                            diagnostics[label.replace("_http_status", "_state")] = _safe_pay_form_state(payload)
                             url = _response_qr(payload)
                         except Exception:
                             count("invalid_json_responses")
