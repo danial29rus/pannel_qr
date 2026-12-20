@@ -1,5 +1,10 @@
 # Payments Control Panel
 
+QR timing, Lava checkout support, Basic Auth setup, security changes and validation
+limits are documented in [SECURITY_REVIEW_RU.md](SECURITY_REVIEW_RU.md). Production
+frontend now requires a password file created by `python3 scripts/setup_basic_auth.py`.
+For `panel.24nova-ai.ru` alongside Nova, follow [DEPLOY_NOVA_RU.md](DEPLOY_NOVA_RU.md).
+
 Backend and compact dashboard for payment operations. The project is deliberately built around an adapter boundary: a new payment processor is added without changing transaction, limit, audit, or support-chat logic.
 
 ## Run

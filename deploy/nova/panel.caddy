@@ -1,0 +1,20 @@
+{$NOVA_PANEL_DOMAIN} {
+    encode zstd gzip
+    request_body {
+        max_size 1MB
+    }
+    header {
+        -Server
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy no-referrer
+        Strict-Transport-Security "max-age=31536000"
+    }
+    @api path /api/* /health /ready
+    handle @api {
+        reverse_proxy panel-nova-api:18080
+    }
+    handle {
+        reverse_proxy panel-nova-frontend:8080
+    }
+}

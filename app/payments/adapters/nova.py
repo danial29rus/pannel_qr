@@ -13,6 +13,7 @@ import httpx
 
 from app.db.models import TransactionState
 from app.payments.adapters.base import CreatePaymentRequest, ProviderPayment, RetryableProviderError
+from app.payments.lava_checkout import get_lava_sbp_url, is_lava_checkout
 
 
 class NovaAdapter:
@@ -172,6 +173,16 @@ class NovaAdapter:
         payment = self._payment(data)
         if payment.payload["qr_url"]:
             return payment
+
+        if is_lava_checkout(payment.payload["hosted_payment_url"]):
+            qr_url, details = await get_lava_sbp_url(payment.payload["hosted_payment_url"])
+            payload = {**payment.payload, "lava_checkout": details, "qr_url": qr_url, "payment_url": qr_url}
+            if not qr_url:
+                payload["error"] = {"code": "sbp_qr_unavailable", "message": "Lava checkout did not return a direct NSPK QR"}
+            return ProviderPayment(
+                external_id=payment.external_id, state=payment.state if qr_url else TransactionState.failed,
+                amount=payment.amount, currency=payment.currency, payload=payload,
+            )
 
         payhot_attempts: list[dict] = []
         qr_url = None

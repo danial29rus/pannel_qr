@@ -29,6 +29,12 @@ services:
       PANEL_ADMIN_USERNAME: ${PANEL_ADMIN_USERNAME}
       PANEL_ADMIN_PASSWORD_HASH: ${PANEL_ADMIN_PASSWORD_HASH}
       PANEL_SESSION_SECRET: ${PANEL_SESSION_SECRET}
+      LOGIN_ATTEMPTS_PER_MINUTE: "${LOGIN_ATTEMPTS_PER_MINUTE:-5}"
+      LOGIN_GLOBAL_ATTEMPTS_PER_MINUTE: "${LOGIN_GLOBAL_ATTEMPTS_PER_MINUTE:-60}"
+      LAVA_QR_TIMEOUT_SECONDS: "${LAVA_QR_TIMEOUT_SECONDS:-20}"
+      LAVA_BROWSER_CONCURRENCY: "${LAVA_BROWSER_CONCURRENCY:-3}"
+      LAVA_BROWSER_HEADED: "${LAVA_BROWSER_HEADED:-true}"
+      FORWARDED_ALLOW_IPS: "${PANEL_TRUSTED_PROXIES:-127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}"
       RUN_RECONCILIATION_WORKER: "false"
       RECONCILIATION_POLL_SECONDS: "${RECONCILIATION_POLL_SECONDS:-30}"
       SMTP_ENABLED: "false"
@@ -57,7 +63,7 @@ services:
     networks:
       default: {}
       proxy:
-        aliases: [panel-api]
+        aliases: ["${PANEL_API_ALIAS:-panel-api}"]
 
   worker:
     profiles: [processing]
@@ -76,12 +82,19 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
     restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ${PANEL_BASIC_AUTH_FILE:-./.secrets/panel.htpasswd}
+        target: /etc/nginx/secrets/panel.htpasswd
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - "127.0.0.1:${PANEL_BIND_PORT:-15174}:8080"
     networks:
       default: {}
       proxy:
-        aliases: [panel-frontend]
+        aliases: ["${PANEL_FRONTEND_ALIAS:-panel-frontend}"]
 
 volumes:
   postgres_data:

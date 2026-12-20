@@ -24,7 +24,7 @@ def signature(secret: str, timestamp: str, method: str, path: str, body: bytes) 
     return hmac.new(secret.encode(), canonical, hashlib.sha256).hexdigest()
 
 
-def request_json(url: str, method: str, body: bytes, token: str, secret: str) -> dict:
+def request_json(url: str, method: str, body: bytes, token: str, secret: str, *, timeout: float = 180) -> dict:
     timestamp = str(int(time.time()))
     path = urllib.parse.urlsplit(url).path
     headers = {
@@ -37,7 +37,7 @@ def request_json(url: str, method: str, body: bytes, token: str, secret: str) ->
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=body if method == "POST" else None, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=30) as response:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
             payload = json.loads(response.read())
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
@@ -60,13 +60,14 @@ def main() -> int:
     parser.add_argument("--description", default="Integration test")
     parser.add_argument("--poll-seconds", type=int, default=10)
     parser.add_argument("--timeout-seconds", type=int, default=1800)
+    parser.add_argument("--request-timeout-seconds", type=int, default=180, help="Timeout for a single HTTP request, including provider retries")
     parser.add_argument("--open", action="store_true", dest="open_link", help="Open returned checkout URL")
     parser.add_argument("--create-only", action="store_true", help="Create and print the link without polling")
     args = parser.parse_args()
 
     if not 100 <= args.amount_rub <= 500_000:
         parser.error("--amount-rub must be between 100 and 500000")
-    if args.poll_seconds < 1 or args.timeout_seconds < 1:
+    if args.poll_seconds < 1 or args.timeout_seconds < 1 or args.request_timeout_seconds < 1:
         parser.error("poll and timeout values must be positive")
     parsed = urllib.parse.urlsplit(args.url)
     if parsed.scheme != "https" or not parsed.netloc or not parsed.path.endswith("/payments"):
@@ -91,7 +92,9 @@ def main() -> int:
     print(f"POST {args.url}", flush=True)
     print("Creating payment…", flush=True)
     try:
-        payment = request_json(args.url, "POST", body, token, secret)
+        started = time.perf_counter()
+        payment = request_json(args.url, "POST", body, token, secret, timeout=args.request_timeout_seconds)
+        request_elapsed = time.perf_counter() - started
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         print(f"If the response was lost, retry with --transaction-id {transaction_id}", file=sys.stderr)
@@ -101,6 +104,9 @@ def main() -> int:
     qr_url = payment.get("qr_url")
     print(f"Status: {payment.get('status')}")
     print(f"Amount: {payment.get('amount_rub')} RUB")
+    print(f"Partner HTTP create time: {request_elapsed:.3f} s")
+    panel_ms = payment.get("qr_acquisition_ms")
+    print(f"Panel QR acquisition time: {panel_ms / 1000:.3f} s" if isinstance(panel_ms, (int, float)) else "Panel QR acquisition time: not measured (check deployed version and panel trace)")
     print(f"Payment URL: {payment_url or '(not returned)'}")
     print(f"QR URL: {qr_url or '(not returned)'}")
     if payment.get("status") == "pending" and (
@@ -128,7 +134,7 @@ def main() -> int:
     while time.monotonic() < deadline:
         time.sleep(args.poll_seconds)
         try:
-            current = request_json(status_url, "GET", b"", token, secret)
+            current = request_json(status_url, "GET", b"", token, secret, timeout=args.request_timeout_seconds)
         except RuntimeError as exc:
             print(f"Status check failed: {exc}", file=sys.stderr)
             continue

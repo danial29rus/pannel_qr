@@ -74,6 +74,15 @@ export default function JsonApiProviderSetup({ projectId, notice, onCreated }) {
     provider_fee_percent: previous.provider_fee_percent,
   }));
 
+  const useNovaPreset = () => setForm((previous) => ({
+    ...emptyForm(),
+    code: "nova-lava-api",
+    name: "Nova · Lava",
+    base_url: "https://24nova-ai.ru",
+    api_token: previous.api_token,
+    provider_fee_percent: previous.provider_fee_percent,
+  }));
+
   const create = async (event) => {
     event.preventDefault();
     if (!projectId) return notice("Сначала выберите проект в верхней панели");
@@ -132,6 +141,7 @@ export default function JsonApiProviderSetup({ projectId, notice, onCreated }) {
         <p>Настройте endpoint создания, проверки статуса и сопоставление полей без отдельного адаптера под провайдера.</p>
       </div>
       <button type="button" onClick={useVitrinaPreset}>Заполнить Витрину</button>
+      <button type="button" onClick={useNovaPreset}>Заполнить Nova / Lava</button>
     </div>
     <form onSubmit={create} className="json-api-fields">
       <label>Название<input required value={form.name} onChange={set("name")}/></label>
@@ -147,7 +157,7 @@ export default function JsonApiProviderSetup({ projectId, notice, onCreated }) {
       <label>Timestamp header<input value={form.timestamp_header} onChange={set("timestamp_header")}/></label>
       <label>Валюта<input required value={form.currency} onChange={set("currency")}/></label>
       <label>Формат суммы<select value={form.amount_mode} onChange={set("amount_mode")}><option value="integer_major">Целые единицы (amount_rub)</option><option value="decimal_major">Десятичные единицы</option></select></label>
-      <label className="json-api-checkbox"><input type="checkbox" checked={form.extract_sbp_qr} onChange={(event) => setForm((previous) => ({ ...previous, extract_sbp_qr: event.target.checked }))}/> Получать прямой NSPK URL из hosted checkout через endpoint провайдера `/sbp`</label>
+      <label className="json-api-checkbox"><input type="checkbox" checked={form.extract_sbp_qr} onChange={(event) => setForm((previous) => ({ ...previous, extract_sbp_qr: event.target.checked }))}/> Получать прямой QR СБП со страницы оплаты Lava или MulenPay</label>
       <label>Комиссия провайдера, %<input type="number" min="0" max="100" step="0.01" value={form.provider_fee_percent} onChange={set("provider_fee_percent")}/></label>
       <label className="json-editor">Шаблон JSON создания<textarea required rows="7" spellCheck="false" value={form.request_template} onChange={set("request_template")}/></label>
       <label className="json-editor">Пути полей ответа<textarea required rows="7" spellCheck="false" value={form.response_paths} onChange={set("response_paths")}/></label>

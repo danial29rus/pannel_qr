@@ -4,6 +4,7 @@ import hmac
 import json
 import secrets
 import time
+import math
 
 from fastapi import HTTPException, status
 
@@ -39,19 +40,24 @@ def issue_admin_session() -> str:
 
 def session_role(token: str) -> ActorRole | None:
     settings = get_settings()
-    if not settings.panel_session_secret:
+    if not settings.panel_session_secret or len(token) > 4096:
         return None
     try:
         body, signature = token.split(".", 1)
         expected = _b64(hmac.new(settings.panel_session_secret.encode(), body.encode(), hashlib.sha256).digest())
+        if not hmac.compare_digest(signature.encode(), expected.encode()):
+            return None
         data = json.loads(_unb64(body))
-        if not hmac.compare_digest(signature, expected) or data["exp"] < time.time(): return None
+        if not isinstance(data, dict): return None
+        expiry = data.get("exp")
+        if not isinstance(expiry, (int, float)) or not math.isfinite(expiry) or expiry <= time.time(): return None
         return ActorRole(data["role"])
-    except (ValueError, KeyError, TypeError, json.JSONDecodeError): return None
+    except (ValueError, KeyError, TypeError, UnicodeError, json.JSONDecodeError): return None
 
 
 def login(username: str, password: str) -> str:
     settings = get_settings()
-    valid = settings.panel_admin_password_hash and secrets.compare_digest(username, settings.panel_admin_username) and verify_password(password, settings.panel_admin_password_hash)
+    password_valid = verify_password(password, settings.panel_admin_password_hash)
+    valid = password_valid and secrets.compare_digest(username.encode(), settings.panel_admin_username.encode())
     if not valid: raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid login or password")
     return issue_admin_session()

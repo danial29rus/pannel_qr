@@ -48,6 +48,9 @@ for command in "${commands[@]}"; do
   command -v "$command" >/dev/null || { echo "Install $command first." >&2; exit 1; }
 done
 docker compose version >/dev/null
+if [[ ! -f "${PANEL_BASIC_AUTH_FILE:-./.secrets/panel.htpasswd}" ]]; then
+  python3 scripts/setup_basic_auth.py --file "${PANEL_BASIC_AUTH_FILE:-./.secrets/panel.htpasswd}"
+fi
 python3 - .env.production <<'PY'
 import base64, hashlib, os, re, secrets, sys, getpass
 
@@ -110,5 +113,5 @@ if [[ "$DEPLOY_MODE" == standalone-nginx ]]; then
   certbot --nginx --non-interactive --agree-tos --email "$ACME_EMAIL" "${cert_domains[@]}"
   echo "Done. Open https://$PANEL_DOMAIN. Standby processing is controlled by COMPOSE_PROFILES."
 else
-  echo "Panel containers are running. Ensure Vitrina .env has PANEL_ADDRESS=$PANEL_DOMAIN, then run 'docker compose up -d caddy' in the Vitrina directory to enable HTTPS routing."
+  echo "Panel containers are running. Configure the existing Caddy for $PANEL_DOMAIN using API alias ${PANEL_API_ALIAS:-panel-api} and frontend alias ${PANEL_FRONTEND_ALIAS:-panel-frontend}. For Nova see DEPLOY_NOVA_RU.md."
 fi

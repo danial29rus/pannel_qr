@@ -13,6 +13,7 @@ import httpx
 from app.db.models import TransactionDirection, TransactionState
 from app.payments.adapters.base import CreatePaymentRequest, ProviderPayment, RetryableProviderError
 from app.payments.adapters.mulenpay import MulenPayAdapter
+from app.payments.lava_checkout import get_lava_sbp_url, is_lava_checkout
 
 
 _VARIABLE = re.compile(r"^\{\{([a-z_]+)\}\}$")
@@ -240,7 +241,10 @@ class JsonApiAdapter:
         payment_url = hosted_payment_url
         sbp_result = None
         if self.extract_sbp_qr and not qr_url:
-            extracted_url, sbp_result = await MulenPayAdapter.get_sbp_url(hosted_payment_url)
+            if is_lava_checkout(hosted_payment_url):
+                extracted_url, sbp_result = await get_lava_sbp_url(hosted_payment_url)
+            else:
+                extracted_url, sbp_result = await MulenPayAdapter.get_sbp_url(hosted_payment_url)
             if not self._is_direct_nspk_url(extracted_url):
                 attempts = (sbp_result or {}).get("failed_attempts") or [sbp_result or {}]
                 summary = []
@@ -252,7 +256,7 @@ class JsonApiAdapter:
                     else:
                         summary.append("SBP response contained no direct QR URL")
                 detail = "; ".join(summary) or "SBP response contained no direct QR URL"
-                logger.warning("MulenPay NSPK extraction failed for transaction %s: %s", request.reference, detail)
+                logger.warning("NSPK extraction failed for transaction %s: %s", request.reference, detail)
                 raise RetryableProviderError(
                     f"Provider checkout did not produce a direct https://qr.nspk.ru/ link ({detail})", 503,
                 )

@@ -111,6 +111,7 @@ async def test_external_payment_create_uses_signed_credentials_and_returns_direc
     transaction = SimpleNamespace(
         state=TransactionState.pending, raw_provider_payload={"qr_url": "https://qr.nspk.ru/ABCD1234"},
         payment_url="https://qr.nspk.ru/ABCD1234", amount=Decimal("500"), currency="RUB",
+        qr_acquisition_ms=6131,
         created_at=datetime.now(UTC),
     )
     authenticate = AsyncMock(return_value=project)
@@ -133,6 +134,7 @@ async def test_external_payment_create_uses_signed_credentials_and_returns_direc
     assert response.transaction_id == transaction_id
     assert response.status == "pending" and response.paid is False
     assert response.payment_url == "https://qr.nspk.ru/ABCD1234"
+    assert response.qr_acquisition_ms == 6131
     merchant_payload = create.await_args.args[2]
     assert merchant_payload.amount == Decimal("500")
     assert merchant_payload.currency == "RUB"

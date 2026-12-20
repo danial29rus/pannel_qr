@@ -211,6 +211,7 @@ class Transaction(Base):
     external_id: Mapped[str | None] = mapped_column(String(200))
     # Hosted checkout / QR URL returned by an individual provider adapter.
     payment_url: Mapped[str | None] = mapped_column(Text)
+    qr_acquisition_ms: Mapped[int | None] = mapped_column(BigInteger)
     idempotency_key: Mapped[str] = mapped_column(String(128))
     direction: Mapped[TransactionDirection] = mapped_column(Enum(TransactionDirection))
     state: Mapped[TransactionState] = mapped_column(Enum(TransactionState), default=TransactionState.created)
@@ -227,6 +228,14 @@ class Transaction(Base):
     merchant_callback_status: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class LoginRateLimit(Base):
+    __tablename__ = "login_rate_limits"
+
+    bucket_key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    attempts: Mapped[int] = mapped_column(BigInteger)
 
 
 class TransactionEvent(Base):

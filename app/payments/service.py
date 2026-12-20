@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import uuid
+import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -18,6 +19,7 @@ from app.db.models import ExternalPaymentRequest, LimitPeriod, ProviderRequestAt
 from app.payments.adapters.base import RetryableProviderError
 from app.payments.adapters.base import CreatePaymentRequest, ProviderPayment
 from app.payments.registry import registry
+from app.core.request_timing import request_started_at
 from app.services.policies import OperationalPolicyService
 from app.services.routing import MOSCOW, RoutingService, start_of_day, start_of_week
 from app.services.external_platform import ExternalPlatformService
@@ -124,6 +126,7 @@ async def _persist_external_create_failure(
 
 
 async def create_transaction(session: AsyncSession, payload: TransactionCreate, idempotency_key: str) -> Transaction:
+    started = request_started_at.get() or time.perf_counter()
     # Project row lock makes calculate-and-reserve limits safe under concurrent requests.
     project = await ProjectDAO.get_for_update(session, payload.project_id)
     if not project or not project.is_active:
@@ -236,6 +239,8 @@ async def create_transaction(session: AsyncSession, payload: TransactionCreate, 
             raise HTTPException(status_code=502, detail="Payment provider rejected the create request") from exc
     transaction.external_id = provider_payment.external_id
     transaction.payment_url = (provider_payment.payload or {}).get("payment_url")
+    if transaction.payment_url and transaction.payment_url.startswith("https://qr.nspk.ru/"):
+        transaction.qr_acquisition_ms = max(0, round((time.perf_counter() - started) * 1000))
     transaction.raw_provider_payload = provider_payment.payload
     transaction.settled_amount = provider_payment.settled_amount
     transaction.fee_amount = provider_payment.fee_amount
@@ -389,9 +394,12 @@ class PaymentService:
             raise HTTPException(status_code=404, detail="Provider not found")
         provider_id = provider.id
         adapter = registry.get(provider.adapter_type, {**provider.settings, **provider.credentials_encrypted})
-        if not await adapter.verify_webhook(body, headers):
-            raise HTTPException(status_code=401, detail="Invalid webhook signature")
-        callback_payment = await adapter.parse_webhook(body)
+        try:
+            if not await adapter.verify_webhook(body, headers):
+                raise HTTPException(status_code=401, detail="Invalid webhook signature")
+            callback_payment = await adapter.parse_webhook(body)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid provider webhook payload") from exc
         # Provider lookup above starts an implicit read transaction.  Do not
         # keep it open while waiting on a remote HTTP request or before taking
         # the row lock used below.
@@ -451,6 +459,7 @@ class PaymentService:
             id=transaction.id, project_id=transaction.project_id, user_id=transaction.user_id,
             provider_id=transaction.provider_id, external_id=transaction.external_id,
             payment_url=transaction.payment_url, direction=transaction.direction,
+            qr_acquisition_ms=getattr(transaction, "qr_acquisition_ms", None),
             state=transaction.state, amount=transaction.amount, currency=transaction.currency,
             settled_amount=transaction.settled_amount, fee_amount=transaction.fee_amount,
             description=transaction.description, created_at=transaction.created_at,
@@ -501,6 +510,7 @@ class PaymentService:
             id=transaction.id, project_id=transaction.project_id, user_id=transaction.user_id,
             provider_id=transaction.provider_id, external_id=transaction.external_id,
             payment_url=transaction.payment_url, direction=transaction.direction,
+            qr_acquisition_ms=getattr(transaction, "qr_acquisition_ms", None),
             state=transaction.state, amount=transaction.amount, currency=transaction.currency,
             settled_amount=transaction.settled_amount, fee_amount=transaction.fee_amount,
             description=transaction.description, created_at=transaction.created_at,

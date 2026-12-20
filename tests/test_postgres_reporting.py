@@ -74,6 +74,9 @@ async def test_real_postgres_reporting_filters_and_api_validation():
                     assert rows[0][0].id == first.id
                 rows, total = await TransactionDAO.page_operation_rows(session, project.id, 1, 10, transaction_id="%")
                 assert total == 0  # Search wildcards are literal.
+                for term in ["' OR 1=1 --", "'; DROP TABLE transactions; --"]:
+                    rows, total = await TransactionDAO.page_operation_rows(session, project.id, 1, 10, transaction_id=term)
+                    assert not rows and total == 0
                 rows, total = await TransactionDAO.page_operation_rows(session, project.id, 2, 10)
                 assert not rows and total == 6
                 async def override_session():

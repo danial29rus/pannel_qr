@@ -151,6 +151,8 @@ class AIPayAdapter:
             data = json.loads(body)
         except json.JSONDecodeError:
             return False
+        if not isinstance(data, dict):
+            return False
         uid, signature = data.get("uid"), data.get("signature")
         if not isinstance(uid, str) or not isinstance(signature, str):
             return False

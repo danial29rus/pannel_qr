@@ -6,6 +6,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 
 import httpx
+from app.core.outbound_http import public_https_client
 
 from app.db.models import TransactionState
 from app.payments.adapters.base import CreatePaymentRequest, ProviderPayment, RetryableProviderError
@@ -60,7 +61,7 @@ class MulenPayAdapter:
 
         for attempt in range(1, cls.SBP_QR_ATTEMPTS + 1):
             try:
-                async with httpx.AsyncClient(timeout=15) as client:
+                async with public_https_client(timeout=15) as client:
                     response = await client.get(sbp_endpoint)
                 if response.status_code >= 400:
                     attempt_result = {
@@ -170,9 +171,9 @@ class MulenPayAdapter:
         return ProviderPayment(external_id=str(data["id"]), state=self._state(data["status"]), amount=Decimal(str(data["amount"])), currency=data["currency"].upper(), payload=data)
 
     async def verify_webhook(self, body: bytes, headers: dict[str, str]) -> bool:
-        if self.callback_token: return hmac.compare_digest(headers.get("x-callback-token", ""), self.callback_token)
-        try: return bool(json.loads(body).get("id"))
-        except json.JSONDecodeError: return False
+        if not self.callback_token:
+            return False
+        return hmac.compare_digest(headers.get("x-callback-token", "").encode(), self.callback_token.encode())
 
     async def parse_webhook(self, body: bytes) -> ProviderPayment:
         data = json.loads(body); state = TransactionState.succeeded if data.get("payment_status") == "success" else TransactionState.cancelled

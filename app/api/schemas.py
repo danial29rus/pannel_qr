@@ -2,7 +2,8 @@ import uuid
 from datetime import datetime, time
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from app.core.outbound_http import validate_public_https_url
 
 from app.db.models import LimitPeriod, TransactionDirection, TransactionState
 
@@ -99,6 +100,11 @@ class ExternalPlatformConfigUpdate(BaseModel):
     external_callback_secret: str = Field(min_length=16, max_length=512)
     status_check_interval_seconds: int = Field(default=30, ge=10, le=3600)
     payment_expiry_minutes: int = Field(default=30, ge=5, le=10_080)
+
+    @field_validator("external_callback_url")
+    @classmethod
+    def public_callback_url(cls, value):
+        return validate_public_https_url(value) if value else value
 
 
 class ProviderCreate(BaseModel):
@@ -310,6 +316,7 @@ class TransactionRead(ORMModel):
     provider_id: uuid.UUID
     external_id: str | None
     payment_url: str | None
+    qr_acquisition_ms: int | None = None
     direction: TransactionDirection
     state: TransactionState
     amount: Decimal
@@ -461,6 +468,7 @@ class ExternalPaymentResponse(BaseModel):
     currency: str = "RUB"
     payment_url: str | None
     qr_url: str | None
+    qr_acquisition_ms: int | None = None
     expires_at: datetime
 
 
@@ -481,6 +489,11 @@ class MerchantQrPaymentCreate(BaseModel):
     webhook_url: str | None = Field(default=None, max_length=2048, pattern=r"^https://")
     return_url: str | None = Field(default=None, max_length=2048, pattern=r"^https?://")
     description: str | None = Field(default=None, min_length=1, max_length=512)
+
+    @field_validator("webhook_url")
+    @classmethod
+    def public_webhook_url(cls, value):
+        return validate_public_https_url(value) if value else value
 
 
 class MerchantQrPaymentResponse(BaseModel):

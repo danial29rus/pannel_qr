@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import (
@@ -32,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 @router.post("/auth/login", response_model=LoginResponse)
 async def panel_login(payload: LoginRequest):
-    return LoginResponse(access_token=login(payload.username, payload.password))
+    return LoginResponse(access_token=await run_in_threadpool(login, payload.username, payload.password))
 
 
 @router.post("/users", response_model=UserRead, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_roles(ActorRole.admin))])
@@ -224,6 +225,7 @@ def _external_payment_response(transaction, transaction_id: uuid.UUID, expiry_mi
         amount_rub=int(transaction.amount),
         payment_url=transaction.payment_url,
         qr_url=raw.get("qr_url") or transaction.payment_url,
+        qr_acquisition_ms=getattr(transaction, "qr_acquisition_ms", None),
         expires_at=transaction.created_at + timedelta(minutes=expiry_minutes),
     )
 

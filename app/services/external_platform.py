@@ -22,6 +22,7 @@ from app.db.models import (
     ExternalCallbackAttempt, IntegrationRequestLog, Order, Project,
     ProviderRequestAttempt, TransactionState,
 )
+from app.core.outbound_http import public_https_client
 
 
 PAYGATE_TERMINAL_STATUSES = {
@@ -130,7 +131,7 @@ class ExternalPlatformService:
         signature = hmac.new(project.external_callback_secret.encode(), f"{timestamp}.".encode() + raw, hashlib.sha256).hexdigest()
         attempt = await ExternalCallbackAttemptDAO.next_attempt_number(session, order.id)
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
+            async with public_https_client(timeout=15) as client:
                 response = await client.post(project.external_callback_url, content=raw, headers={
                     "Content-Type": "application/json", "Idempotency-Key": f"order-status:{order.id}:{order.status}",
                     "X-Panel-Timestamp": timestamp, "X-Panel-Signature": signature,
@@ -222,7 +223,7 @@ class ExternalPlatformService:
             signature = hmac.new(project.external_callback_secret.encode(), f"{timestamp}.".encode() + raw, hashlib.sha256).hexdigest()
             headers.update({"X-Panel-Timestamp": timestamp, "X-Panel-Signature": signature})
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
+            async with public_https_client(timeout=15) as client:
                 response = await client.post(callback_url, content=raw, headers=headers)
             try:
                 response_payload = response.json() if response.content and "json" in response.headers.get("content-type", "") else {"body": response.text[:1000]}

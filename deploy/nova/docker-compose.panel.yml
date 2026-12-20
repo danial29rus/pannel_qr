@@ -1,0 +1,16 @@
+# Install as /opt/nova/docker-compose.override.yml on the Nova server.
+# Merge with Nova's own docker-compose.yml; only Caddy gains a network and mount.
+services:
+  caddy:
+    environment:
+      NOVA_PANEL_DOMAIN: ${NOVA_PANEL_DOMAIN:-panel.24nova-ai.ru}
+    volumes:
+      - /opt/panel-nova/deploy/nova/panel.caddy:/etc/caddy/panel-sites/panel.caddy:ro
+    networks:
+      - default
+      - panel_proxy
+
+networks:
+  panel_proxy:
+    external: true
+    name: nova_panel_proxy

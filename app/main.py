@@ -9,9 +9,11 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.router import router
+from app.api.login_limits import LoginRateLimitMiddleware
 from app.core.config import get_settings
 from app.db.session import SessionLocal, engine
 from app.jobs.reconciliation import reconcile_open_orders
+from app.payments.lava_checkout import close_lava_browser
 
 settings = get_settings()
 
@@ -22,6 +24,7 @@ async def lifespan(_: FastAPI):
     # This keeps deploys ordered and never makes application startup mutate data.
     if not settings.run_reconciliation_worker:
         yield
+        await close_lava_browser()
         await engine.dispose()
         return
     stop_reconciliation = asyncio.Event()
@@ -43,10 +46,15 @@ async def lifespan(_: FastAPI):
     yield
     stop_reconciliation.set()
     await reconciliation_task
+    await close_lava_browser()
     await engine.dispose()
 
 
-app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
+app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan,
+              docs_url=None if settings.environment.lower() == "production" else "/docs",
+              redoc_url=None if settings.environment.lower() == "production" else "/redoc",
+              openapi_url=None if settings.environment.lower() == "production" else "/openapi.json")
+app.add_middleware(LoginRateLimitMiddleware)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 app.include_router(router, prefix=settings.api_prefix)
 
