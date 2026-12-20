@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 
 from app.db.models import TransactionDirection, TransactionState
-from app.payments.adapters.base import CreatePaymentRequest, RetryableProviderError
+from app.payments.adapters.base import CreatePaymentRequest, RetryableProviderError, ProviderRejectedError
 from app.payments.adapters.json_api import JsonApiAdapter
 from app.payments.adapters.mulenpay import MulenPayAdapter
 
@@ -44,6 +44,22 @@ def payment_request(reference=None, amount=Decimal("500")):
         direction=TransactionDirection.incoming, description="Test order", extra={},
         customer_email="buyer@example.com",
     )
+
+
+@pytest.mark.asyncio
+async def test_lava_rejection_is_not_a_retryable_qr_timeout(monkeypatch):
+    config = vitrina_config()
+    config["extract_sbp_qr"] = True
+    adapter = JsonApiAdapter(config)
+    request = payment_request()
+    monkeypatch.setattr(adapter, "_request", AsyncMock(return_value={
+        "transaction_id": request.reference, "amount_rub": 500, "status": "pending",
+        "payment_url": "https://pay.lava.ru/invoice/9bb1bbce-3ebb-4b38-b619-bebeaa7ecb0b"}))
+    monkeypatch.setattr("app.payments.adapters.json_api.get_lava_sbp_url", AsyncMock(return_value=(
+        None, {"error_code": "provider_rejected"})))
+    with pytest.raises(ProviderRejectedError) as raised:
+        await adapter.create_payment(request)
+    assert raised.value.status_code == 403 and not raised.value.retryable
 
 
 class FakeResponse:

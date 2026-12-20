@@ -11,7 +11,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from app.db.models import TransactionDirection, TransactionState
-from app.payments.adapters.base import CreatePaymentRequest, ProviderPayment, RetryableProviderError
+from app.payments.adapters.base import CreatePaymentRequest, ProviderPayment, RetryableProviderError, ProviderRejectedError
 from app.payments.adapters.mulenpay import MulenPayAdapter
 from app.payments.lava_checkout import get_lava_sbp_url, is_lava_checkout
 
@@ -248,6 +248,8 @@ class JsonApiAdapter:
                 extracted_url, sbp_result = await get_lava_sbp_url(hosted_payment_url)
             else:
                 extracted_url, sbp_result = await MulenPayAdapter.get_sbp_url(hosted_payment_url)
+            if isinstance(sbp_result, dict) and sbp_result.get("error_code") == "provider_rejected":
+                raise ProviderRejectedError("Lava rejected payment preparation (API status 403)", 403)
             if not self._is_direct_nspk_url(extracted_url):
                 attempts = (sbp_result or {}).get("failed_attempts") or [sbp_result or {}]
                 summary = []

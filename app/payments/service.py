@@ -211,14 +211,15 @@ async def create_transaction(session: AsyncSession, payload: TransactionCreate, 
             ))
             break
         except RetryableProviderError as exc:
-            await ProviderRequestAttemptDAO.append(session, ProviderRequestAttempt(transaction_id=transaction.id, operation="create_payment", attempt=attempt, outcome="retryable_error", request_payload={"reference": request.reference}, response_payload=None, http_status=exc.status_code, error=str(exc)))
-            if attempt == max_attempts:
-                logger.warning("Payment provider create failed after retries for %s: %s", idempotency_key, exc)
+            await ProviderRequestAttemptDAO.append(session, ProviderRequestAttempt(transaction_id=transaction.id, operation="create_payment", attempt=attempt, outcome="retryable_error" if exc.retryable else "error", request_payload={"reference": request.reference}, response_payload=None, http_status=exc.status_code, error=str(exc)))
+            if attempt == max_attempts or not exc.retryable:
+                logger.warning("Payment provider create failed for %s after %s attempts (retryable=%s): %s", idempotency_key, attempt, exc.retryable, exc)
                 if payload.extra.get("_persist_provider_failure") or payload.extra.get("_signed_external_api"):
                     return await _persist_external_create_failure(
                         session, transaction, request.reference, str(exc), exc.status_code,
                     )
-                raise HTTPException(status_code=503, detail="Payment provider unavailable after retries") from exc
+                raise HTTPException(status_code=503 if exc.retryable else 502,
+                                    detail="Payment provider unavailable after retries" if exc.retryable else "Payment provider rejected the request") from exc
             await asyncio.sleep(min(2 ** (attempt - 1), 4))
         except httpx.HTTPStatusError as exc:
             # A 4xx is a rejected provider request (credentials, Shop ID or

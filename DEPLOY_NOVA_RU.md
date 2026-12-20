@@ -280,6 +280,13 @@ HTTP-кодами формы, счётчиками сообщений WebSocket 
 Содержимое сообщений, URL заказов, токены и тексты исключений не логируются.
 Эти данные нужны для определения причины 502; сам по себе 502 её не указывает.
 
+Если JSON формы содержит `status: 403`, непустое поле `error` и не содержит
+прямого QR, это явный отказ подготовки платежа. Извлечение прекращается сразу
+с `reason=provider_rejected`; JSON API адаптер не повторяет такой отказ трижды.
+В трассе заказа сохраняется `Lava rejected payment preparation (API status 403)`.
+Обычное ожидание QR и таймауты не меняются. Точная причина отказа определяется
+по полю `error` у Lava или через поддержку провайдера; HTTP 200 не отменяет отказ.
+
 Порядок объединения Compose и import Caddy сверены с
 [Docker Compose](https://docs.docker.com/compose/how-tos/multiple-compose-files/merge/) и
 [документацией Caddy](https://caddyserver.com/docs/caddyfile/directives/import).

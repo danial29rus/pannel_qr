@@ -7,7 +7,7 @@ import pytest
 
 from app.db.models import TransactionState
 from app.api.schemas import TransactionCreate
-from app.payments.adapters.base import ProviderPayment, RetryableProviderError
+from app.payments.adapters.base import ProviderPayment, RetryableProviderError, ProviderRejectedError
 from app.payments.service import PaymentService
 import app.payments.service as payment_service
 from app.services.orders import OrderService
@@ -144,7 +144,8 @@ async def test_unavailable_nspk_qr_starts_route_cooldown_even_with_pending_provi
 
 
 @pytest.mark.asyncio
-async def test_external_provider_retries_are_persisted_as_failed_and_start_cooldown(monkeypatch):
+@pytest.mark.parametrize("rejected", [False, True])
+async def test_external_provider_retries_are_persisted_as_failed_and_start_cooldown(monkeypatch, rejected):
     project_id = uuid.uuid4()
     user_id = uuid.uuid4()
     transaction_id = uuid.uuid4()
@@ -157,7 +158,8 @@ async def test_external_provider_retries_are_persisted_as_failed_and_start_coold
             return extra["merchant_transaction_id"]
 
         async def create_payment(self, _request):
-            raise RetryableProviderError("MulenPay /sbp did not return NSPK", 503)
+            raise (ProviderRejectedError("Lava rejected payment preparation (API status 403)", 403)
+                   if rejected else RetryableProviderError("MulenPay /sbp did not return NSPK", 503))
 
     async def save_transaction(_session, transaction):
         transaction.id = uuid.uuid4()
@@ -198,7 +200,8 @@ async def test_external_provider_retries_are_persisted_as_failed_and_start_coold
     assert transaction.external_id == str(transaction_id)
     assert transaction.payment_url is None
     assert transaction.raw_provider_payload["error"]["code"] == "provider_create_failed"
-    assert attempts.await_count == 2
+    assert attempts.await_count == (1 if rejected else 2)
+    assert payment_service.asyncio.sleep.await_count == (0 if rejected else 1)
     assert events.await_args.args[1].event_type == "provider.create_failed"
     cooldown.assert_awaited_once()
     assert cooldown.await_args.args[:3] == (session, project_id, provider.id)

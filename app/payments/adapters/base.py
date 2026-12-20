@@ -38,6 +38,13 @@ class PaymentAdapter(Protocol):
 
 
 class RetryableProviderError(Exception):
+    retryable = True
+
     def __init__(self, message: str, status_code: int | None = None) -> None:
         self.status_code = status_code
         super().__init__(message)
+
+
+class ProviderRejectedError(RetryableProviderError):
+    """An explicit provider refusal must not be replayed as a transient error."""
+    retryable = False

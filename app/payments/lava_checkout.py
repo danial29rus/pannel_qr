@@ -21,6 +21,10 @@ _STATIC_ASSET = re.compile(r"^/assets/[A-Za-z0-9_@.-]+-[A-Za-z0-9_-]{6,}\.(?:js|
 logger = logging.getLogger(__name__)
 
 
+class LavaCheckoutRejected(Exception):
+    """The hosted form reported an explicit rejection, rather than a pending QR."""
+
+
 class StaticAssetCache:
     """Bounded cache for public, versioned Lava JS/CSS only; never payment data."""
     def __init__(self, *, max_bytes=16 * 1024 * 1024, max_entries=128, ttl=3600):
@@ -275,6 +279,11 @@ class LavaCheckoutResolver:
                         except Exception:
                             count("invalid_json_responses")
                             return
+                        if (isinstance(payload, dict) and payload.get("status") == 403
+                                and payload.get("error") is not None and not url):
+                            if not found.done():
+                                found.set_exception(LavaCheckoutRejected("Lava rejected payment preparation (API status 403)"))
+                            return
                         key = {"/api/v1/finance/pay-form/invoices/info": "lava_info_ms",
                                "/api/v1/finance/pay-form/step-one": "lava_step_one_ms",
                                "/api/v1/finance/pay-form/step-two/sbp": "lava_step_two_ms",
@@ -373,11 +382,14 @@ async def get_lava_sbp_url(value: str) -> tuple[str | None, dict]:
                             "response_api_status": result.response_api_status}
     except Exception as exc:
         # The checkout URL and browser exception can contain payment tokens.
-        reason = "timeout" if isinstance(exc, TimeoutError) else "browser_error"
+        reason = ("provider_rejected" if isinstance(exc, LavaCheckoutRejected)
+                  else "timeout" if isinstance(exc, TimeoutError) else "browser_error")
         elapsed_ms = round((time.perf_counter() - started) * 1000)
         logger.warning("Lava QR extraction failed reason=%s elapsed_ms=%s diagnostics=%s",
                        reason, elapsed_ms, diagnostics)
-        return None, {"error": "Lava QR extraction timed out" if reason == "timeout" else "Lava QR browser flow failed",
+        message = {"timeout": "Lava QR extraction timed out", "browser_error": "Lava QR browser flow failed",
+                   "provider_rejected": "Lava rejected payment preparation (API status 403)"}[reason]
+        return None, {"error": message,
                       "error_code": reason, "elapsed_ms": elapsed_ms, "diagnostics": diagnostics}
 
 
