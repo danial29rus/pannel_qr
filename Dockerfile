@@ -3,8 +3,10 @@ WORKDIR /app
 COPY pyproject.toml requirements.lock ./
 RUN pip install --no-cache-dir -c requirements.lock .
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+# The Playwright Node driver needs these libraries before it can install its
+# own browser dependencies on the slim Python image.
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 libstdc++6 xvfb xauth && rm -rf /var/lib/apt/lists/*
 RUN python -m playwright install --with-deps chromium
-RUN apt-get update && apt-get install -y --no-install-recommends xvfb xauth && rm -rf /var/lib/apt/lists/*
 COPY . .
 RUN useradd --create-home --uid 10001 panel && chown -R panel:panel /app /opt/playwright
 USER panel

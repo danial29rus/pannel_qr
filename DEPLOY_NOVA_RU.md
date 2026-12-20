@@ -69,6 +69,19 @@ docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail
 проверка его полной сборки ранее остановилась на получении `setuptools` внутри Docker.
 При ошибке не переходить к следующему шагу; сохранить текст ошибки сборки.
 
+Если первая сборка уже сорвалась, но установщик создал `.env.production` и файл
+Basic Auth, после получения исправления продолжить без повторной генерации паролей:
+
+```bash
+cd /opt/panel-nova
+git pull --ff-only
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+curl -fsS http://127.0.0.1:18280/ready
+```
+
+Ошибка `libatomic.so.1` при запуске Playwright исправлена установкой `libatomic1`
+и `libstdc++6` до запуска его Node-драйвера.
+
 ## 3. Подключить домен к Caddy Nova
 
 ```bash
