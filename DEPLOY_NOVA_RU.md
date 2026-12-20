@@ -253,11 +253,23 @@ docker compose --env-file .env.production -f docker-compose.prod.yml up -d --bui
 
 Навигация ждёт только начала загрузки документа (`commit`), а не DOMContentLoaded:
 готовый QR не удерживается до окончания загрузки CSS/модулей. В ответе API и CLI
-поле `qr_source` показывает `lava.step-one`, `lava.step-two` или `lava.dom`.
+поле `qr_source` показывает `lava.step-one`, `lava.step-two`, `lava.websocket` или `lava.dom`.
 Метрика `qr_ready_ms` показывает момент первого получения ссылки относительно
 старта извлечения. `checkout_navigation_ms` теперь означает время до commit;
 для сравнения версий ориентироваться на общее время, а не только на этот вложенный этап.
 Таймауты не менялись.
+
+Форма также может прислать QR через `wss://ws.lava.ru/invoice`:
+событие `update_payment_data`, ссылка в `data.url`. Обработчик слушает входящие
+кадры соединения самой формы до начала навигации и возвращает ссылку сразу,
+проверяя совпадение `invoice_id` и точный домен `qr.nspk.ru`.
+Ожидать появления ссылки в DOM или обновлять страницу не требуется.
+Это сокращает только задержку извлечения после получения события; время
+подготовки QR провайдером определяется новым замером на свежем заказе.
+Playwright пока остаётся для запуска штатного процесса формы.
+
+Чтение кадров использует событие
+[`framereceived` Playwright](https://playwright.dev/python/docs/api/class-websocket#web-socket-event-frame-received).
 
 Порядок объединения Compose и import Caddy сверены с
 [Docker Compose](https://docs.docker.com/compose/how-tos/multiple-compose-files/merge/) и

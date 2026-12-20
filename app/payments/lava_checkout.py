@@ -1,10 +1,11 @@
 """Resolve Lava checkout links through the normal browser flow.
 
 A shared Chromium process avoids startup on every order. Cookies/pages are
-isolated per invoice. The first valid NSPK URL from the checkout response or DOM
+isolated per invoice. The first valid NSPK URL from HTTP, WebSocket or DOM
 wins; images, fonts and unrelated third-party requests are not needed.
 """
 import asyncio
+import json
 from collections import OrderedDict
 import time
 from dataclasses import dataclass, field
@@ -112,6 +113,21 @@ def _response_qr(payload: object) -> str | None:
     return direct_nspk_url(data.get("url"))
 
 
+def _websocket_qr(message: object, invoice_id: str) -> str | None:
+    # Payment frames include a base64 QR image. Bound parsing and never scan
+    # unrelated messages or accept another invoice's payment data.
+    if not isinstance(message, (str, bytes)) or len(message) > 1024 * 1024:
+        return None
+    try:
+        payload = json.loads(message)
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+    if (not isinstance(payload, dict) or payload.get("type") != "update_payment_data"
+            or payload.get("invoice_id") != invoice_id):
+        return None
+    return _response_qr(payload)
+
+
 @dataclass(frozen=True)
 class LavaQrResult:
     url: str
@@ -146,6 +162,7 @@ class LavaCheckoutResolver:
 
     async def resolve(self, value: str, *, timeout=20) -> LavaQrResult:
         target = sbp_page_url(value)
+        invoice_id = urlsplit(target).path.split("/")[2]
         started = time.perf_counter()
         timings = {}
         cache_counts = {"hits": 0, "misses": 0}
@@ -227,6 +244,22 @@ class LavaCheckoutResolver:
                         task.add_done_callback(tasks.discard)
 
                     page.on("response", response_received)
+
+                    def frame_received(message):
+                        if found.done():
+                            return
+                        url = _websocket_qr(message, invoice_id)
+                        if url:
+                            timings["qr_ready_ms"] = round((time.perf_counter() - started) * 1000)
+                            found.set_result((url, "websocket", "websocket", None, None))
+
+                    def websocket_opened(socket):
+                        # Observe the hosted form's own connection; no extra
+                        # subscriptions, credentials or payment requests.
+                        if socket.url == "wss://ws.lava.ru/invoice":
+                            socket.on("framereceived", frame_received)
+
+                    page.on("websocket", websocket_opened)
                     phase = time.perf_counter()
                     # Do not gate a valid QR response on stylesheet/module loading
                     # or DOMContentLoaded. The page continues loading normally.

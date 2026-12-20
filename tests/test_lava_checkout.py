@@ -1,13 +1,84 @@
 import os
+import json
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
 import pytest
 
-from app.payments.lava_checkout import LavaCheckoutResolver, StaticAssetCache, _response_qr, direct_nspk_url, is_lava_checkout, sbp_page_url
+from app.payments.lava_checkout import LavaCheckoutResolver, StaticAssetCache, _response_qr, _websocket_qr, direct_nspk_url, is_lava_checkout, sbp_page_url
 
 
 INVOICE = "https://pay.lava.ru/invoice/9bb1bbce-3ebb-4b38-b619-bebeaa7ecb0b"
+INVOICE_ID = INVOICE.rsplit("/", 1)[1]
+
+
+@pytest.mark.parametrize("binary", [False, True])
+def test_websocket_payment_data_requires_matching_invoice(binary):
+    payload = {"invoice_id": INVOICE_ID, "type": "update_payment_data",
+               "data": {"url": "https://qr.nspk.ru/SOCKET", "qr_code": "data:image/png;base64,ignored"}}
+    def frame():
+        value = json.dumps(payload)
+        return value.encode() if binary else value
+    assert _websocket_qr(frame(), INVOICE_ID) == "https://qr.nspk.ru/SOCKET"
+    assert _websocket_qr(frame(), "another-invoice") is None
+    payload["type"] = "status"
+    assert _websocket_qr(frame(), INVOICE_ID) is None
+    payload["type"] = "update_payment_data"
+    payload["data"]["url"] = "https://qr.nspk.ru.evil.example/SOCKET"
+    assert _websocket_qr(frame(), INVOICE_ID) is None
+
+
+@pytest.mark.parametrize("message", [None, {}, "null", "[]", "{", b"\xff", "x" * (1024 * 1024 + 1)])
+def test_websocket_ignores_invalid_frames(message):
+    assert _websocket_qr(message, INVOICE_ID) is None
+
+
+@pytest.mark.asyncio
+async def test_browser_returns_websocket_qr_without_dom_or_http_qr(monkeypatch):
+    if not os.environ.get("RUN_BROWSER_TESTS"):
+        pytest.skip("Set RUN_BROWSER_TESTS=1 to run Chromium fixture tests")
+    from playwright.async_api import BrowserContext, WebSocket
+    from websockets.asyncio.server import serve
+    original_new_page = BrowserContext.new_page
+    original_socket_url = WebSocket.url
+
+    async def subscribed(socket):
+        assert json.loads(await socket.recv()) == {"invoice_id": INVOICE_ID}
+        await socket.send("malformed")
+        await socket.send(json.dumps({"invoice_id": "other", "type": "update_payment_data",
+                                      "data": {"url": "https://qr.nspk.ru/WRONG"}}))
+        await socket.send(json.dumps({"invoice_id": INVOICE_ID, "type": "update_payment_data",
+                                      "data": {"url": "https://qr.nspk.ru/SOCKET"}}))
+        await socket.wait_closed()
+
+    async with serve(subscribed, "127.0.0.1", 0) as server:
+        fixture_url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/invoice"
+        # Use a real local WebSocket server: route_web_socket mocks do not emit
+        # the browser's network framereceived event. Only remap its test URL.
+        monkeypatch.setattr(WebSocket, "url", property(lambda socket:
+            "wss://ws.lava.ru/invoice" if original_socket_url.fget(socket) == fixture_url
+            else original_socket_url.fget(socket)))
+
+        async def fixture_page(context):
+            page = await original_new_page(context)
+            await context.grant_permissions(["local-network-access"], origin="https://pay.lava.ru")
+            html = ('<html><body>No QR in DOM<script>const socket = new WebSocket('
+                    + json.dumps(fixture_url) + '); socket.onopen = () => socket.send('
+                    + json.dumps(json.dumps({"invoice_id": INVOICE_ID})) + ');</script></body></html>')
+            await page.route("https://pay.lava.ru/**", lambda route: route.fulfill(
+                content_type="text/html", body=html))
+            return page
+
+        monkeypatch.setattr(BrowserContext, "new_page", fixture_page)
+        resolver = LavaCheckoutResolver(channel=os.environ.get("BROWSER_TEST_CHANNEL"))
+        try:
+            result = await resolver.resolve(INVOICE, timeout=10)
+            assert result.url == "https://qr.nspk.ru/SOCKET"
+            assert result.source == result.response_stage == "websocket"
+            assert result.response_http_status is None
+            assert "qr_ready_ms" in result.timings_ms
+        finally:
+            await resolver.close()
 
 
 def test_step_one_body_202_with_ready_url_is_accepted():
